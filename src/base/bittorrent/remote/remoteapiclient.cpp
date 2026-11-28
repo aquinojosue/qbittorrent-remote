@@ -139,13 +139,13 @@ namespace BitTorrent
                     callback(true, {});
                     return;
                 }
-                if (isHtml(body, contentType))
-                {
-                    callback(false, loginPortalError());
-                    return;
-                }
+                // A WAF session may only get us to the application's own login
+                // page. When credentials are configured, use them instead of
+                // asking for yet another browser login.
                 if (!m_user.isEmpty() || !m_pass.isEmpty())
                     loginWithCredentials(callback);
+                else if (isHtml(body, contentType))
+                    callback(false, loginPortalError());
                 else
                     callback(false, authRequiredError());
             });

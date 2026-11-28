@@ -990,15 +990,16 @@ int Application::exec()
 
             if (remoteStartup)
                 remoteStartup->stop();
-            // QProgressDialog auto-shows on a zero timer, which may land after this
-            // handler; hide it now and once more after the event loop turn.
+            // QProgressDialog schedules its own show; keep it hidden until the
+            // browser is done so it cannot cover the authentication page.
             if (m_startupProgressDialog)
-                m_startupProgressDialog->hide();
-            QTimer::singleShot(0, this, [this]
             {
-                if (m_startupProgressDialog)
-                    m_startupProgressDialog->hide();
-            });
+                m_startupProgressDialog->hide();
+                m_startupProgressDialog->setMinimumDuration(24 * 60 * 60 * 1000);
+                auto *hideTimer = new QTimer(m_startupProgressDialog);
+                connect(hideTimer, &QTimer::timeout, m_startupProgressDialog, &QWidget::hide);
+                hideTimer->start(200);
+            }
 
             auto *dialog = new WafAuthDialog(remoteSession->serverUrl(), remoteSession->ignoreTlsErrors(), m_window);
             dialog->setAttribute(Qt::WA_DeleteOnClose);

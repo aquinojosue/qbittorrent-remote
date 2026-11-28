@@ -114,12 +114,20 @@ namespace
             QByteArray body;
             QByteArray extra;
 
-            const bool hasWafCookie = headers.value("cookie").contains("SID=valid");
+            const QByteArray cookieHeader = headers.value("cookie");
+            const bool hasWafCookie = cookieHeader.contains("WAF=ok");
+            const bool hasSessionCookie = cookieHeader.contains("SID=valid");
             if (m_wafMode && !hasWafCookie)
             {
                 status = 401;
                 contentType = "text/html";
                 body = "<html><body>Please sign in through the access portal</body></html>";
+            }
+            else if (!hasSessionCookie && (method == "GET") && target.startsWith("/api/v2/"))
+            {
+                status = 401;
+                contentType = "text/html";
+                body = "<html><body>qBittorrent WebUI login</body></html>";
             }
             else if ((method == "GET") && target.startsWith("/api/v2/app/version"))
             {
@@ -494,7 +502,7 @@ void TestRemoteSession::testWafAuthenticationAndResume()
     QVERIFY2(wafSpy.wait(8000), "WAF authentication signal was not emitted");
     QVERIFY(!session->isRestored());
 
-    QNetworkCookie cookie {QByteArrayLiteral("SID"), QByteArrayLiteral("valid")};
+    QNetworkCookie cookie {QByteArrayLiteral("WAF"), QByteArrayLiteral("ok")};
     cookie.setDomain(u"127.0.0.1"_s);
     cookie.setPath(u"/"_s);
 
