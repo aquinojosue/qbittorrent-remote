@@ -34,9 +34,12 @@
 #include <QtLogging>
 #include <QList>
 #include <QMetaObject>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QProcess>
 #include <QTimer>
 #include <QUrl>
+#include <QUrlQuery>
 
 #include "base/global.h"
 #include "base/logger.h"
@@ -45,6 +48,7 @@
 #include "base/utils/foreignapps.h"
 #include "base/utils/fs.h"
 #include "searchpluginmanager.h"
+#include "remotesearchclient.h"
 
 using namespace std::chrono_literals;
 
@@ -90,9 +94,25 @@ SearchHandler::SearchHandler(const QString &pattern, const QString &category, co
     , m_category {category}
     , m_usedPlugins {usedPlugins}
     , m_manager {manager}
-    , m_searchProcess {new QProcess(this)}
+    , m_searchProcess {nullptr}
     , m_searchTimeout {new QTimer(this)}
 {
+    if (SearchPluginManager::isRemoteMode())
+    {
+        m_searchTimeout->setSingleShot(true);
+        connect(m_searchTimeout, &QTimer::timeout, this, &SearchHandler::cancelSearch);
+        m_searchTimeout->start(3min);
+
+        m_remotePollTimer = new QTimer(this);
+        m_remotePollTimer->setInterval(1000);
+        connect(m_remotePollTimer, &QTimer::timeout, this, &SearchHandler::pollRemoteResults);
+
+        // Launch search
+        QMetaObject::invokeMethod(this, [this]() { startRemoteSearch(); }, Qt::QueuedConnection);
+        return;
+    }
+
+    m_searchProcess = new QProcess(this);
     // Load environment variables (proxy)
     m_searchProcess->setProcessEnvironment(m_manager->proxyEnvironment());
     m_searchProcess->setProgram(Utils::ForeignApps::pythonInfo().executablePath.data());
@@ -135,11 +155,32 @@ SearchHandler::SearchHandler(const QString &pattern, const QString &category, co
 
 bool SearchHandler::isActive() const
 {
+    if (SearchPluginManager::isRemoteMode())
+        return m_remoteActive;
+
     return (m_searchProcess->state() != QProcess::NotRunning);
 }
 
 void SearchHandler::cancelSearch()
 {
+    if (SearchPluginManager::isRemoteMode())
+    {
+        if (!m_remoteActive || m_searchCancelled)
+            return;
+
+        m_searchCancelled = true;
+        m_remoteActive = false;
+        if (m_remotePollTimer)
+            m_remotePollTimer->stop();
+        m_searchTimeout->stop();
+
+        QUrlQuery form;
+        form.addQueryItem(u"id"_s, QString::number(m_remoteId));
+        RemoteSearchClient::instance()->post(u"/api/v2/search/stop"_s, form);
+        emit searchFinished(true);
+        return;
+    }
+
     if ((m_searchProcess->state() == QProcess::NotRunning) || m_searchCancelled)
         return;
 
@@ -198,6 +239,75 @@ void SearchHandler::readSearchOutput()
     {
         m_results.append(searchResultList);
         emit newSearchResults(searchResultList);
+    }
+}
+
+void SearchHandler::startRemoteSearch()
+{
+    QUrlQuery form;
+    form.addQueryItem(u"pattern"_s, m_pattern);
+    form.addQueryItem(u"category"_s, m_category);
+    form.addQueryItem(u"plugins"_s, m_usedPlugins.join(u'|'));
+
+    const QJsonDocument doc = RemoteSearchClient::instance()->postJson(u"/api/v2/search/start"_s, form);
+    if (!doc.isObject() || !doc.object().contains(u"id"_s))
+    {
+        emit searchFailed(tr("Failed to start remote search."));
+        return;
+    }
+
+    m_remoteId = doc.object().value(u"id"_s).toInt();
+    m_remoteActive = true;
+    m_remotePollTimer->start();
+}
+
+void SearchHandler::pollRemoteResults()
+{
+    if (!m_remoteActive)
+        return;
+
+    QUrlQuery query;
+    query.addQueryItem(u"id"_s, QString::number(m_remoteId));
+    const QJsonDocument doc = RemoteSearchClient::instance()->get(u"/api/v2/search/results"_s, query);
+    if (!doc.isObject())
+        return;
+
+    const QJsonObject root = doc.object();
+    const QJsonArray results = root.value(u"results"_s).toArray();
+
+    QList<SearchResult> newResults;
+    for (qsizetype i = m_remoteResultsCount; i < results.size(); ++i)
+    {
+        const QJsonObject object = results.at(i).toObject();
+        SearchResult result;
+        result.fileName = object.value(u"fileName"_s).toString();
+        result.fileUrl = object.value(u"fileUrl"_s).toString();
+        result.fileSize = static_cast<qlonglong>(object.value(u"fileSize"_s).toDouble());
+        result.nbSeeders = static_cast<qlonglong>(object.value(u"nbSeeders"_s).toDouble());
+        result.nbLeechers = static_cast<qlonglong>(object.value(u"nbLeechers"_s).toDouble());
+        result.engineName = object.value(u"engineName"_s).toString();
+        result.siteUrl = object.value(u"siteUrl"_s).toString();
+        result.descrLink = object.value(u"descrLink"_s).toString();
+        if (const SearchPluginInfo *plugin = m_manager->pluginInfo(result.engineName))
+            result.engineFullName = plugin->fullName;
+        const qint64 secs = static_cast<qint64>(object.value(u"pubDate"_s).toDouble());
+        if (secs > 0)
+            result.pubDate = QDateTime::fromSecsSinceEpoch(secs);
+
+        m_results.append(result);
+        newResults.append(result);
+    }
+    m_remoteResultsCount = results.size();
+
+    if (!newResults.isEmpty())
+        emit newSearchResults(newResults);
+
+    if (root.value(u"status"_s).toString() != u"Running"_s)
+    {
+        m_remoteActive = false;
+        m_remotePollTimer->stop();
+        m_searchTimeout->stop();
+        emit searchFinished(m_searchCancelled);
     }
 }
 

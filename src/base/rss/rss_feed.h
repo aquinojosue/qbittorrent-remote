@@ -38,6 +38,7 @@
 #include <QHash>
 #include <QList>
 #include <QUuid>
+#include <QJsonArray>
 #include <QVariantHash>
 
 #include "base/path.h"
@@ -94,6 +95,11 @@ namespace RSS
 
         QJsonValue toJsonValue(bool withData = false) const override;
 
+        bool isRemote() const;
+        void setRemoteData(const QString &title, const QString &lastBuildDate, bool hasError
+            , bool isLoading, const QJsonArray &articles);
+        void setRemoteURL(const QString &url);
+
     signals:
         void iconLoaded(Feed *feed = nullptr);
         void titleChanged(Feed *feed = nullptr);
@@ -141,6 +147,7 @@ namespace RSS
         int m_unreadCount = 0;
         Path m_iconPath;
         Path m_dataFileName;
+        bool m_remoteMode = false;
         QBasicTimer m_savingTimer;
         bool m_dirty = false;
         Net::DownloadHandler *m_downloadHandler = nullptr;

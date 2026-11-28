@@ -28,11 +28,15 @@
 
 #include "rss_autodownloader.h"
 
+#include "base/search/remotesearchclient.h"
+
 #include <queue>
 
 #include <QDataStream>
 #include <QDebug>
 #include <QJsonDocument>
+#include <QJsonArray>
+#include <QUrlQuery>
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QList>
@@ -113,6 +117,25 @@ AutoDownloader::AutoDownloader(IApplication *app)
     Q_ASSERT(!m_instance); // only one instance is allowed
     m_instance = this;
 
+    if (!qEnvironmentVariableIsEmpty("QBT_REMOTE_URL"))
+    {
+        m_remoteMode = true;
+        const QJsonDocument doc = RemoteSearchClient::instance()->get(u"/api/v2/app/preferences"_s);
+        if (doc.isObject())
+        {
+            const QJsonObject prefs = doc.object();
+            m_remoteProcessing = prefs.value(u"rss_auto_downloading_enabled"_s).toBool();
+            m_remoteSmartFilters = prefs.value(u"rss_smart_episode_filters"_s).toString().split(u'\n', Qt::SkipEmptyParts);
+            m_remoteRepacks = prefs.value(u"rss_download_repack_proper_episodes"_s).toBool();
+        }
+        m_smartEpisodeRegex = QRegularExpression(computeSmartFilterRegex(smartEpisodeFilters())
+            , QRegularExpression::CaseInsensitiveOption
+                | QRegularExpression::ExtendedPatternSyntaxOption
+                | QRegularExpression::UseUnicodePropertiesOption);
+        loadRemoteRules();
+        return;
+    }
+
     m_fileStorage = new AsyncFileStorage(specialFolderLocation(SpecialFolder::Config) / Path(CONF_FOLDER_NAME));
 
     m_fileStorage->moveToThread(m_ioThread.get());
@@ -168,6 +191,17 @@ AutoDownloader::~AutoDownloader()
     store();
 }
 
+void AutoDownloader::initInstance(IApplication *app)
+{
+    if (!m_instance)
+        new AutoDownloader(app);
+}
+
+void AutoDownloader::freeInstance()
+{
+    delete m_instance;
+}
+
 AutoDownloader *AutoDownloader::instance()
 {
     return m_instance;
@@ -191,6 +225,29 @@ QList<AutoDownloadRule> AutoDownloader::rules() const
 
 void AutoDownloader::setRule(const AutoDownloadRule &rule)
 {
+    if (m_remoteMode)
+    {
+        const bool existed = hasRule(rule.name());
+        const bool changed = !existed || (ruleByName(rule.name()) != rule);
+        QUrlQuery form;
+        form.addQueryItem(u"ruleName"_s, rule.name());
+        form.addQueryItem(u"ruleDef"_s, QString::fromUtf8(QJsonDocument(rule.toJsonObject()).toJson(QJsonDocument::Compact)));
+        RemoteSearchClient::instance()->post(u"/api/v2/rss/setRule"_s, form);
+        if (!existed)
+        {
+            setRule_impl(rule);
+            sortRules();
+            emit ruleAdded(rule.name());
+        }
+        else if (changed)
+        {
+            setRule_impl(rule);
+            sortRules();
+            emit ruleChanged(rule.name());
+        }
+        return;
+    }
+
     if (!hasRule(rule.name()))
     {
         // Insert new rule
@@ -215,6 +272,19 @@ void AutoDownloader::setRule(const AutoDownloadRule &rule)
 
 bool AutoDownloader::cloneRule(const QString &ruleName, const QString &cloneRuleName)
 {
+    if (m_remoteMode)
+    {
+        if (!hasRule(ruleName) || hasRule(cloneRuleName))
+            return false;
+        QUrlQuery form;
+        form.addQueryItem(u"sourceName"_s, ruleName);
+        form.addQueryItem(u"cloneName"_s, cloneRuleName);
+        RemoteSearchClient::instance()->post(u"/api/v2/rss/cloneRule"_s, form);
+        loadRemoteRules();
+        emit ruleAdded(cloneRuleName);
+        return true;
+    }
+
     if (!hasRule(ruleName) || hasRule(cloneRuleName))
         return false;
 
@@ -233,6 +303,19 @@ bool AutoDownloader::cloneRule(const QString &ruleName, const QString &cloneRule
 
 bool AutoDownloader::renameRule(const QString &ruleName, const QString &newRuleName)
 {
+    if (m_remoteMode)
+    {
+        if (!hasRule(ruleName) || hasRule(newRuleName))
+            return false;
+        QUrlQuery form;
+        form.addQueryItem(u"ruleName"_s, ruleName);
+        form.addQueryItem(u"newRuleName"_s, newRuleName);
+        RemoteSearchClient::instance()->post(u"/api/v2/rss/renameRule"_s, form);
+        loadRemoteRules();
+        emit ruleRenamed(newRuleName, ruleName);
+        return true;
+    }
+
     if (!hasRule(ruleName) || hasRule(newRuleName))
         return false;
 
@@ -247,6 +330,21 @@ bool AutoDownloader::renameRule(const QString &ruleName, const QString &newRuleN
 
 void AutoDownloader::removeRule(const QString &ruleName)
 {
+    if (m_remoteMode)
+    {
+        if (!hasRule(ruleName))
+            return;
+        QUrlQuery form;
+        form.addQueryItem(u"ruleName"_s, ruleName);
+        RemoteSearchClient::instance()->post(u"/api/v2/rss/removeRule"_s, form);
+        emit ruleAboutToBeRemoved(ruleName);
+        const qsizetype index = m_rulesByName.take(ruleName);
+        m_rules.removeAt(index);
+        for (qsizetype i = index; i < m_rules.size(); ++i)
+            m_rulesByName[m_rules.at(i).name()] = i;
+        return;
+    }
+
     if (!hasRule(ruleName))
         return;
 
@@ -266,6 +364,12 @@ void AutoDownloader::removeRule(const QString &ruleName)
 
 QByteArray AutoDownloader::exportRules(AutoDownloader::RulesFileFormat format) const
 {
+    if (m_remoteMode)
+    {
+        Q_UNUSED(format);
+        return RemoteSearchClient::instance()->get(u"/api/v2/rss/exportRules"_s).toJson(QJsonDocument::Compact);
+    }
+
     switch (format)
     {
     case RulesFileFormat::Legacy:
@@ -277,6 +381,14 @@ QByteArray AutoDownloader::exportRules(AutoDownloader::RulesFileFormat format) c
 
 void AutoDownloader::importRules(const QByteArray &data, const AutoDownloader::RulesFileFormat format)
 {
+    if (m_remoteMode)
+    {
+        Q_UNUSED(format);
+        RemoteSearchClient::instance()->postFile(u"/api/v2/rss/importRules"_s, u"rss-downloader-rules.json"_s, data);
+        loadRemoteRules();
+        return;
+    }
+
     switch (format)
     {
     case RulesFileFormat::Legacy:
@@ -331,6 +443,9 @@ void AutoDownloader::importRulesFromLegacyFormat(const QByteArray &data)
 
 QStringList AutoDownloader::smartEpisodeFilters() const
 {
+    if (m_remoteMode)
+        return m_remoteSmartFilters;
+
     const QVariant filter = m_storeSmartEpisodeFilter.get();
     if (filter.isNull())
     {
@@ -353,6 +468,14 @@ QRegularExpression AutoDownloader::smartEpisodeRegex() const
 
 void AutoDownloader::setSmartEpisodeFilters(const QStringList &filters)
 {
+    if (m_remoteMode)
+    {
+        m_remoteSmartFilters = filters;
+        saveRemotePref(u"rss_smart_episode_filters"_s, filters.join(u'\n'));
+        m_smartEpisodeRegex.setPattern(computeSmartFilterRegex(filters));
+        return;
+    }
+
     m_storeSmartEpisodeFilter = filters;
 
     const QString regex = computeSmartFilterRegex(filters);
@@ -361,11 +484,17 @@ void AutoDownloader::setSmartEpisodeFilters(const QStringList &filters)
 
 bool AutoDownloader::downloadRepacks() const
 {
-    return m_storeDownloadRepacks.get(true);
+    return m_remoteMode ? m_remoteRepacks : m_storeDownloadRepacks.get(true);
 }
 
 void AutoDownloader::setDownloadRepacks(const bool enabled)
 {
+    if (m_remoteMode)
+    {
+        m_remoteRepacks = enabled;
+        saveRemotePref(u"rss_download_repack_proper_episodes"_s, enabled);
+        return;
+    }
     m_storeDownloadRepacks = enabled;
 }
 
@@ -436,6 +565,38 @@ void AutoDownloader::handleFeedURLChanged(Feed *feed, const QString &oldURL)
     }
 
     store();
+}
+
+bool AutoDownloader::isRemote() const
+{
+    return m_remoteMode;
+}
+
+void AutoDownloader::loadRemoteRules()
+{
+    m_rules.clear();
+    m_rulesByName.clear();
+
+    const QJsonDocument doc = RemoteSearchClient::instance()->get(u"/api/v2/rss/rules"_s);
+    if (doc.isObject())
+    {
+        const QJsonObject rules = doc.object();
+        for (auto it = rules.constBegin(); it != rules.constEnd(); ++it)
+        {
+            const AutoDownloadRule rule = AutoDownloadRule::fromJsonObject(it.value().toObject(), it.key());
+            m_rulesByName[rule.name()] = m_rules.size();
+            m_rules.append(rule);
+        }
+    }
+    sortRules();
+}
+
+void AutoDownloader::saveRemotePref(const QString &key, const QJsonValue &value)
+{
+    const QJsonObject object {{key, value}};
+    QUrlQuery form;
+    form.addQueryItem(u"json"_s, QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact)));
+    RemoteSearchClient::instance()->post(u"/api/v2/app/setPreferences"_s, form);
 }
 
 void AutoDownloader::setRule_impl(const AutoDownloadRule &rule)
@@ -530,6 +691,9 @@ void AutoDownloader::processJob(const QSharedPointer<ProcessingJob> &job)
 
 void AutoDownloader::load()
 {
+    if (m_remoteMode)
+        return;
+
     const qint64 maxFileSize = 10 * 1024 * 1024;
     const auto readResult = Utils::IO::readFile((m_fileStorage->storageDir() / Path(RULES_FILE_NAME)), maxFileSize);
     if (!readResult)
@@ -577,6 +741,8 @@ void AutoDownloader::loadRulesLegacy()
 
 void AutoDownloader::store()
 {
+    if (m_remoteMode)
+        return;
     if (!m_dirty)
         return;
 
@@ -592,13 +758,15 @@ void AutoDownloader::store()
 
 void AutoDownloader::storeDeferred()
 {
+    if (m_remoteMode)
+        return;
     if (!m_savingTimer.isActive())
         m_savingTimer.start(5 * 1000, this);
 }
 
 bool AutoDownloader::isProcessingEnabled() const
 {
-    return m_storeProcessingEnabled;
+    return m_remoteMode ? m_remoteProcessing : static_cast<bool>(m_storeProcessingEnabled);
 }
 
 void AutoDownloader::resetProcessingQueue()
@@ -627,6 +795,14 @@ void AutoDownloader::startProcessing()
 
 void AutoDownloader::setProcessingEnabled(const bool enabled)
 {
+    if (m_remoteMode)
+    {
+        m_remoteProcessing = enabled;
+        saveRemotePref(u"rss_auto_downloading_enabled"_s, enabled);
+        emit processingStateChanged(enabled);
+        return;
+    }
+
     if (m_storeProcessingEnabled != enabled)
     {
         m_storeProcessingEnabled = enabled;

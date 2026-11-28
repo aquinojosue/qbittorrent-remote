@@ -81,6 +81,7 @@
 #include "base/net/reverseresolution.h"
 #include "base/net/smtpclient.h"
 #include "base/preferences.h"
+#include "base/remotemodeconfig.h"
 #include "base/profile.h"
 #include "base/rss/rss_autodownloader.h"
 #include "base/rss/rss_session.h"
@@ -99,6 +100,9 @@
 #ifndef DISABLE_GUI
 #include "gui/desktopintegration.h"
 #include "gui/mainwindow.h"
+#ifdef QBT_REMOTECLIENT
+#include "gui/remoteclient/remotestartupcontroller.h"
+#endif
 #include "gui/shutdownconfirmdialog.h"
 #include "gui/uithememanager.h"
 #include "gui/windowstate.h"
@@ -950,8 +954,24 @@ int Application::exec()
         connect(m_desktopIntegration, &DesktopIntegration::activationRequested, this, &Application::createStartupProgressDialog);
     }
 #endif
+
+#ifdef QBT_REMOTECLIENT
+    if (BitTorrent::Session::isRemoteMode())
+    {
+        auto *remoteStartup = new RemoteStartupController(this);
+        connect(remoteStartup, &RemoteStartupController::timedOut, this, [this]
+        {
+            // Do not close the dialog: closing emits canceled() which is wired to quit().
+            if (m_startupProgressDialog)
+                m_startupProgressDialog->hide();
+        });
+        remoteStartup->start(RemoteModeConfig::connectTimeoutMs());
+    }
+#endif
+
     connect(BitTorrent::Session::instance(), &BitTorrent::Session::restored, this, [this]
     {
+        const bool remoteMode = BitTorrent::Session::isRemoteMode();
         connect(BitTorrent::Session::instance(), &BitTorrent::Session::torrentAdded, this, &Application::torrentAdded);
         connect(BitTorrent::Session::instance(), &BitTorrent::Session::torrentFinished, this, &Application::torrentFinished);
         connect(BitTorrent::Session::instance(), &BitTorrent::Session::allTorrentsFinished, this, &Application::allTorrentsFinished, Qt::QueuedConnection);
@@ -1017,6 +1037,8 @@ int Application::exec()
 #endif // DISABLE_GUI
 
 #ifndef DISABLE_WEBUI
+        if (!remoteMode)
+        {
 #ifndef DISABLE_GUI
         m_webui = new WebUI(this);
 #else
@@ -1059,6 +1081,7 @@ int Application::exec()
             printf("%s\n", qUtf8Printable(tr("The WebUI is disabled! To enable the WebUI, edit the config file manually.")));
         }
 #endif // DISABLE_GUI
+        }
 #endif // DISABLE_WEBUI
 
         m_isProcessingParamsAllowed = true;

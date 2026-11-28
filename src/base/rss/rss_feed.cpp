@@ -31,6 +31,8 @@
 
 #include "rss_feed.h"
 
+#include "base/search/remotesearchclient.h"
+
 #include <algorithm>
 #include <ranges>
 #include <utility>
@@ -42,6 +44,7 @@
 #include <QJsonValue>
 #include <QList>
 #include <QUrl>
+#include <QUrlQuery>
 
 #include "base/asyncfilestorage.h"
 #include "base/global.h"
@@ -74,6 +77,12 @@ Feed::Feed(Session *session, const QUuid &uid, const QString &url, const QString
     , m_url {url}
     , m_refreshInterval {refreshInterval}
 {
+    if (session->isRemote())
+    {
+        m_remoteMode = true;
+        return;
+    }
+
     const auto uidHex = QString::fromLatin1(m_uid.toRfc4122().toHex());
     m_dataFileName = Path(uidHex + u".json");
 
@@ -110,7 +119,8 @@ Feed::Feed(Session *session, const QUuid &uid, const QString &url, const QString
 
 Feed::~Feed()
 {
-    store();
+    if (!m_remoteMode)
+        store();
     emit aboutToBeDestroyed(this);
 }
 
@@ -121,6 +131,17 @@ QList<Article *> Feed::articles() const
 
 void Feed::markAsRead()
 {
+    if (m_remoteMode)
+    {
+        QUrlQuery form;
+        form.addQueryItem(u"itemPath"_s, path());
+        RemoteSearchClient::instance()->post(u"/api/v2/rss/markAsRead"_s, form);
+        for (Article *article : asConst(m_articles))
+            article->markAsRead();
+        m_unreadCount = 0;
+        return;
+    }
+
     const int oldUnreadCount = m_unreadCount;
     for (Article *article : asConst(m_articles))
     {
@@ -143,6 +164,14 @@ void Feed::markAsRead()
 
 void Feed::refresh()
 {
+    if (m_remoteMode)
+    {
+        QUrlQuery form;
+        form.addQueryItem(u"itemPath"_s, path());
+        RemoteSearchClient::instance()->post(u"/api/v2/rss/refreshItem"_s, form);
+        return;
+    }
+
     if (!m_isInitialized)
     {
         m_pendingRefresh = true;
@@ -166,6 +195,9 @@ void Feed::refresh()
 
 void Feed::updateFetchDelay()
 {
+    if (m_remoteMode)
+        return;
+
     // Update delay values for registered sequential services
     Net::DownloadManager::instance()->registerSequentialService(Net::ServiceID::fromURL(m_url), m_session->fetchDelay());
 }
@@ -301,6 +333,9 @@ void Feed::load()
 
 void Feed::store()
 {
+    if (m_remoteMode)
+        return;
+
     if (!m_dirty)
         return;
 
@@ -323,6 +358,9 @@ void Feed::store()
 
 void Feed::storeDeferred()
 {
+    if (m_remoteMode)
+        return;
+
     if (!m_savingTimer.isActive())
         m_savingTimer.start(5 * 1000, this);
 }
@@ -470,6 +508,20 @@ std::chrono::seconds Feed::refreshInterval() const
 
 void Feed::setRefreshInterval(const std::chrono::seconds refreshInterval)
 {
+    if (m_remoteMode)
+    {
+        const std::chrono::seconds oldRefreshInterval = m_refreshInterval;
+        if (refreshInterval == oldRefreshInterval)
+            return;
+        m_refreshInterval = refreshInterval;
+        QUrlQuery form;
+        form.addQueryItem(u"path"_s, path());
+        form.addQueryItem(u"refreshInterval"_s, QString::number(refreshInterval.count()));
+        RemoteSearchClient::instance()->post(u"/api/v2/rss/setFeedRefreshInterval"_s, form);
+        emit refreshIntervalChanged(oldRefreshInterval);
+        return;
+    }
+
     if (refreshInterval == m_refreshInterval)
         return;
 
@@ -511,6 +563,97 @@ QJsonValue Feed::toJsonValue(const bool withData) const
     }
 
     return jsonObj;
+}
+
+bool Feed::isRemote() const
+{
+    return m_remoteMode;
+}
+
+void Feed::setRemoteURL(const QString &url)
+{
+    if (url == m_url)
+        return;
+    const QString oldURL = m_url;
+    m_url = url;
+    emit urlChanged(oldURL);
+}
+
+void Feed::setRemoteData(const QString &title, const QString &lastBuildDate, const bool hasError
+    , const bool isLoading, const QJsonArray &articles)
+{
+    if (m_title != title)
+    {
+        m_title = title;
+        emit titleChanged(this);
+    }
+    m_lastBuildDate = lastBuildDate;
+    if ((m_hasError != hasError) || (m_isLoading != isLoading))
+    {
+        m_hasError = hasError;
+        m_isLoading = isLoading;
+        emit stateChanged(this);
+    }
+
+    QHash<QString, QJsonObject> wanted;
+    for (const QJsonValue &value : articles)
+    {
+        const QJsonObject object = value.toObject();
+        const QString guid = object.value(Article::KeyId).toString();
+        if (!guid.isEmpty())
+            wanted.insert(guid, object);
+    }
+
+    for (auto it = m_articles.begin(); it != m_articles.end();)
+    {
+        if (wanted.contains(it.key()))
+        {
+            ++it;
+            continue;
+        }
+        Article *article = it.value();
+        emit articleAboutToBeRemoved(article);
+        it = m_articles.erase(it);
+        m_articlesByDate.removeAll(article);
+        delete article;
+    }
+
+    for (auto it = wanted.constBegin(); it != wanted.constEnd(); ++it)
+    {
+        const QJsonObject object = it.value();
+        Article *article = m_articles.value(it.key());
+        if (!article)
+        {
+            QVariantHash data = object.toVariantHash();
+            data[Article::KeyDate] = QDateTime::fromString(object.value(Article::KeyDate).toString(), Qt::RFC2822Date);
+            article = new Article(this, data);
+            m_articles.insert(it.key(), article);
+            m_articlesByDate.append(article);
+            connect(article, &Article::read, this, &Feed::handleArticleRead);
+            emit newArticle(article);
+        }
+        else if (object.value(Article::KeyIsRead).toBool() && !article->isRead())
+        {
+            article->markAsRead();
+        }
+    }
+
+    std::sort(m_articlesByDate.begin(), m_articlesByDate.end(), [](Article *a1, Article *a2)
+    {
+        return a1->date() > a2->date();
+    });
+
+    int unread = 0;
+    for (const Article *article : asConst(m_articlesByDate))
+    {
+        if (!article->isRead())
+            ++unread;
+    }
+    if (unread != m_unreadCount)
+    {
+        m_unreadCount = unread;
+        emit unreadCountChanged(this);
+    }
 }
 
 void Feed::handleSessionProcessingEnabledChanged(const bool enabled)
@@ -578,6 +721,9 @@ void Feed::handleArticleLoadFinished(QList<QVariantHash> articles)
 
 void Feed::cleanup()
 {
+    if (m_remoteMode)
+        return;
+
     m_dirty = false;
     m_savingTimer.stop();
     std::ignore = Utils::Fs::removeFile(m_session->dataFileStorage()->storageDir() / m_dataFileName);

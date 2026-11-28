@@ -30,6 +30,9 @@
 
 #include "rss_article.h"
 
+#include "base/search/remotesearchclient.h"
+#include "rss_feed.h"
+
 #include <QVariant>
 
 #include "base/bittorrent/torrentdescriptor.h"
@@ -111,6 +114,14 @@ void Article::markAsRead()
 {
     if (!m_isRead)
     {
+        if (m_feed && m_feed->isRemote())
+        {
+            QUrlQuery form;
+            form.addQueryItem(u"itemPath"_s, m_feed->path());
+            form.addQueryItem(u"articleId"_s, m_guid);
+            RemoteSearchClient::instance()->post(u"/api/v2/rss/markAsRead"_s, form);
+        }
+
         m_isRead = true;
         m_data[KeyIsRead] = m_isRead;
         emit read(this);

@@ -425,6 +425,11 @@ void SearchJobWidget::downloadTorrent(const QModelIndex &rowIndex, const AddTorr
     {
         addTorrentToSession(torrentUrl, option);
     }
+    else if (SearchPluginManager::isRemoteMode())
+    {
+        // The remote server downloads the .torrent and adds it to itself.
+        SearchPluginManager::instance()->downloadTorrentOnRemote(engineName, torrentUrl);
+    }
     else
     {
         SearchDownloadHandler *downloadHandler = SearchPluginManager::instance()->downloadTorrent(engineName, torrentUrl);

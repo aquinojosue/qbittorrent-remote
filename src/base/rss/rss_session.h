@@ -66,6 +66,8 @@
 #include <chrono>
 
 #include <QHash>
+#include <QJsonObject>
+#include <QJsonValue>
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
@@ -96,7 +98,11 @@ namespace RSS
         ~Session() override;
 
     public:
+        static void initInstance();
+        static void freeInstance();
         static Session *instance();
+        static bool isRemoteMode();
+        bool isRemote() const;
 
         bool isProcessingEnabled() const;
         void setProcessingEnabled(bool enabled);
@@ -144,6 +150,12 @@ namespace RSS
         void handleFeedTitleChanged(Feed *feed);
 
     private:
+        void initRemoteSession();
+        void refreshRemoteTree();
+        void syncRemoteFolder(Folder *folder, const QJsonObject &json, const QString &parentPath);
+        void removeRemoteItem(Item *item);
+        void saveRemotePref(const QString &key, const QJsonValue &value);
+
         QUuid generateUID() const;
         void load();
         bool loadFolder(const QJsonObject &jsonObj, Folder *folder);
@@ -170,5 +182,12 @@ namespace RSS
         QHash<QUuid, Feed *> m_feedsByUID;
         QHash<QString, Feed *> m_feedsByURL;
         QHash<Feed *, std::chrono::system_clock::time_point> m_refreshTimepoints;
+
+        bool m_remoteMode = false;
+        QTimer *m_remoteTimer = nullptr;
+        int m_remoteRefreshInterval = 30;
+        int m_remoteMaxArticles = 50;
+        int m_remoteFetchDelay = 2;
+        bool m_remoteProcessing = true;
     };
 }

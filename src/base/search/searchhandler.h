@@ -79,6 +79,8 @@ signals:
     void newSearchResults(const QList<SearchResult> &results);
 
 private:
+    void startRemoteSearch();
+    void pollRemoteResults();
     void readSearchOutput();
     void processFinished(int exitcode);
     bool parseSearchResult(QByteArrayView line, SearchResult &searchResult);
@@ -89,6 +91,10 @@ private:
     SearchPluginManager *m_manager = nullptr;
     QProcess *m_searchProcess = nullptr;
     QTimer *m_searchTimeout = nullptr;
+    QTimer *m_remotePollTimer = nullptr;
+    int m_remoteId = -1;
+    bool m_remoteActive = false;
+    qsizetype m_remoteResultsCount = 0;
     QByteArray m_searchResultLineTruncated;
     bool m_searchCancelled = false;
     QList<SearchResult> m_results;

@@ -33,6 +33,9 @@
 
 #include <QtLogging>
 #include <QDir>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QUrlQuery>
 #include <QDirIterator>
 #include <QDomDocument>
 #include <QDomElement>
@@ -55,6 +58,7 @@
 #include "base/utils/hashvalue.h"
 #include "searchdownloadhandler.h"
 #include "searchhandler.h"
+#include "remotesearchclient.h"
 
 namespace
 {
@@ -96,6 +100,14 @@ SearchPluginManager::SearchPluginManager()
     Q_ASSERT(!m_instance); // only one instance is allowed
     m_instance = this;
 
+    if (isRemoteMode())
+    {
+        // The remote WebUI owns the plugins and search engine; no local proxy or
+        // plugin storage is involved.
+        loadRemotePlugins();
+        return;
+    }
+
     connect(Net::ProxyConfigurationManager::instance(), &Net::ProxyConfigurationManager::proxyConfigurationChanged
             , this, &SearchPluginManager::applyProxySettings);
     connect(Preferences::instance(), &Preferences::changed
@@ -104,6 +116,11 @@ SearchPluginManager::SearchPluginManager()
 
     updateNova();
     update();
+}
+
+bool SearchPluginManager::isRemoteMode()
+{
+    return !qEnvironmentVariableIsEmpty("QBT_REMOTE_URL");
 }
 
 SearchPluginManager::~SearchPluginManager()
@@ -121,6 +138,34 @@ SearchPluginManager *SearchPluginManager::instance()
 void SearchPluginManager::freeInstance()
 {
     delete m_instance;
+}
+
+void SearchPluginManager::loadRemotePlugins()
+{
+    RemoteSearchClient *client = RemoteSearchClient::instance();
+    if (!client->isConfigured())
+        return;
+
+    const QJsonDocument doc = client->get(u"/api/v2/search/plugins"_s);
+    for (const QJsonValue &value : doc.array())
+    {
+        const QJsonObject object = value.toObject();
+        auto *plugin = new SearchPluginInfo;
+        plugin->name = object.value(u"name"_s).toString();
+        plugin->fullName = object.value(u"fullName"_s).toString();
+        plugin->url = object.value(u"url"_s).toString();
+        plugin->enabled = object.value(u"enabled"_s).toBool();
+        for (const QJsonValue &category : object.value(u"supportedCategories"_s).toArray())
+            plugin->supportedCategories.append(category.toString());
+        m_plugins.get<ByName>().insert(plugin);
+    }
+}
+
+void SearchPluginManager::reloadRemotePlugins()
+{
+    qDeleteAll(m_plugins.get<ByName>());
+    m_plugins.clear();
+    loadRemotePlugins();
 }
 
 QStringList SearchPluginManager::allPlugins() const
@@ -199,6 +244,18 @@ SearchPluginInfo *SearchPluginManager::pluginInfoBySiteURL(const QString &siteUR
 
 void SearchPluginManager::enablePlugin(const QString &name, const bool enabled)
 {
+    if (isRemoteMode())
+    {
+        QUrlQuery form;
+        form.addQueryItem(u"names"_s, name);
+        form.addQueryItem(u"enable"_s, enabled ? u"true"_s : u"false"_s);
+        RemoteSearchClient::instance()->post(u"/api/v2/search/enablePlugin"_s, form);
+        if (SearchPluginInfo *plugin = pluginInfo(name))
+            plugin->enabled = enabled;
+        emit pluginEnabled(name, enabled);
+        return;
+    }
+
     const auto &byName = m_plugins.get<ByName>();
     const auto iter = byName.find(name);
     if (iter == byName.end())
@@ -229,12 +286,37 @@ void SearchPluginManager::enablePlugin(const QString &name, const bool enabled)
 // Updates shipped plugin
 void SearchPluginManager::updatePlugin(const QString &name)
 {
+    if (isRemoteMode())
+    {
+        QUrlQuery form;
+        form.addQueryItem(u"sources"_s, u"%1%2.py"_s.arg(m_updateUrl, name));
+        RemoteSearchClient::instance()->post(u"/api/v2/search/installPlugin"_s, form);
+        emit pluginUpdated(name);
+        return;
+    }
+
     installPlugin(u"%1%2.py"_s.arg(m_updateUrl, name));
 }
 
 // Install or update plugin from file or url
 void SearchPluginManager::installPlugin(const QString &source)
 {
+    if (isRemoteMode())
+    {
+        QUrlQuery form;
+        form.addQueryItem(u"sources"_s, source);
+        RemoteSearchClient::instance()->post(u"/api/v2/search/installPlugin"_s, form);
+        reloadRemotePlugins();
+        QString pluginName = QUrl(source).fileName();
+        if (pluginName.isEmpty())
+            pluginName = Path(source).filename();
+        if (pluginName.endsWith(u".py"_s))
+            pluginName.chop(3);
+        if (!pluginName.isEmpty())
+            emit pluginInstalled(pluginName);
+        return;
+    }
+
     clearPythonCache(engineLocation());
 
     if (Net::DownloadManager::hasSupportedScheme(source))
@@ -349,6 +431,23 @@ void SearchPluginManager::installPlugin_impl(const QString &name, const Path &sr
 
 bool SearchPluginManager::uninstallPlugin(const QString &name)
 {
+    if (isRemoteMode())
+    {
+        QUrlQuery form;
+        form.addQueryItem(u"names"_s, name);
+        RemoteSearchClient::instance()->post(u"/api/v2/search/uninstallPlugin"_s, form);
+        auto &byName = m_plugins.get<ByName>();
+        const auto iter = byName.find(name);
+        if (iter != byName.end())
+        {
+            SearchPluginInfo *plugin = *iter;
+            byName.erase(iter);
+            delete plugin;
+        }
+        emit pluginUninstalled(name);
+        return true;
+    }
+
     const auto pluginNode = m_plugins.get<ByName>().extract(name);
     if (pluginNode.empty())  // does not exist in our record
         return false;
@@ -389,6 +488,14 @@ void SearchPluginManager::updateIconPath(SearchPluginInfo *const plugin)
 
 void SearchPluginManager::checkForUpdates()
 {
+    if (isRemoteMode())
+    {
+        RemoteSearchClient::instance()->post(u"/api/v2/search/updatePlugins"_s);
+        reloadRemotePlugins();
+        emit checkForUpdatesFinished({});
+        return;
+    }
+
     // Download version file from update server
     using namespace Net;
     DownloadManager::instance()->download({m_updateUrl + u"versions.txt"}
@@ -399,6 +506,14 @@ void SearchPluginManager::checkForUpdates()
 SearchDownloadHandler *SearchPluginManager::downloadTorrent(const QString &pluginName, const QString &url)
 {
     return new SearchDownloadHandler(pluginName, url, this);
+}
+
+void SearchPluginManager::downloadTorrentOnRemote(const QString &pluginName, const QString &url)
+{
+    QUrlQuery form;
+    form.addQueryItem(u"torrentUrl"_s, url);
+    form.addQueryItem(u"pluginName"_s, pluginName);
+    RemoteSearchClient::instance()->post(u"/api/v2/search/downloadTorrent"_s, form);
 }
 
 SearchHandler *SearchPluginManager::startSearch(const QString &pattern, const QString &category, const QStringList &usedPlugins)

@@ -913,7 +913,7 @@ void SearchWidget::searchButtonClicked()
         return;
     }
 
-    if (!Utils::ForeignApps::pythonInfo().isValid())
+    if (!SearchPluginManager::isRemoteMode() && !Utils::ForeignApps::pythonInfo().isValid())
     {
         app()->desktopIntegration()->showNotification(tr("Search Engine"), tr("Please install Python to use the Search Engine."));
         return;
@@ -990,7 +990,7 @@ void SearchWidget::closeAllTabs()
 
 void SearchWidget::refreshTab(SearchJobWidget *searchJobWidget)
 {
-    if (!Utils::ForeignApps::pythonInfo().isValid())
+    if (!SearchPluginManager::isRemoteMode() && !Utils::ForeignApps::pythonInfo().isValid())
     {
         app()->desktopIntegration()->showNotification(tr("Search Engine"), tr("Please install Python to use the Search Engine."));
         return;

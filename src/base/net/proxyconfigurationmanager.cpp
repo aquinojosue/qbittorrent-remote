@@ -28,6 +28,9 @@
 
 #include "proxyconfigurationmanager.h"
 
+#include "base/remotepreferences.h"
+#include "base/utils/string.h"
+
 #define SETTINGS_KEY(name) (u"Network/Proxy/" name)
 
 bool Net::operator==(const ProxyConfiguration &left, const ProxyConfiguration &right)
@@ -64,6 +67,20 @@ ProxyConfigurationManager::ProxyConfigurationManager(QObject *parent)
     m_config.username = m_storeProxyUsername;
     m_config.password = m_storeProxyPassword;
     m_config.hostnameLookupEnabled = m_storeProxyHostnameLookupEnabled.get(true);
+
+    if (!qEnvironmentVariableIsEmpty("QBT_REMOTE_URL"))
+    {
+        RemotePreferences *prefs = RemotePreferences::instance();
+        m_config.type = Utils::String::toEnum<ProxyType>(prefs->getString(u"proxy_type"_s), ProxyType::None);
+        if ((m_config.type < ProxyType::None) || (m_config.type > ProxyType::SOCKS4))
+            m_config.type = ProxyType::None;
+        m_config.ip = prefs->getString(u"proxy_ip"_s);
+        m_config.port = static_cast<quint16>(prefs->getInt(u"proxy_port"_s, 8080));
+        m_config.authEnabled = prefs->getBool(u"proxy_auth_enabled"_s);
+        m_config.username = prefs->getString(u"proxy_username"_s);
+        m_config.password = prefs->getString(u"proxy_password"_s);
+        m_config.hostnameLookupEnabled = prefs->getBool(u"proxy_hostname_lookup"_s, true);
+    }
 }
 
 void ProxyConfigurationManager::initInstance()
@@ -100,6 +117,18 @@ void ProxyConfigurationManager::setProxyConfiguration(const ProxyConfiguration &
         m_storeProxyUsername = config.username;
         m_storeProxyPassword = config.password;
         m_storeProxyHostnameLookupEnabled = config.hostnameLookupEnabled;
+
+        if (!qEnvironmentVariableIsEmpty("QBT_REMOTE_URL"))
+        {
+            RemotePreferences *prefs = RemotePreferences::instance();
+            prefs->set(u"proxy_type"_s, Utils::String::fromEnum(config.type));
+            prefs->set(u"proxy_ip"_s, config.ip);
+            prefs->set(u"proxy_port"_s, config.port);
+            prefs->set(u"proxy_auth_enabled"_s, config.authEnabled);
+            prefs->set(u"proxy_username"_s, config.username);
+            prefs->set(u"proxy_password"_s, config.password);
+            prefs->set(u"proxy_hostname_lookup"_s, config.hostnameLookupEnabled);
+        }
 
         emit proxyConfigurationChanged();
     }

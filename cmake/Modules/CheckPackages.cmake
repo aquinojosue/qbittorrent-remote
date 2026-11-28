@@ -50,6 +50,18 @@ find_package(Qt6 ${minQt6Version} REQUIRED COMPONENTS Core Network Sql Xml Lingu
 if (Qt6_FOUND AND (Qt6_VERSION VERSION_GREATER_EQUAL 6.10))
     find_package(Qt6 ${minQt6Version} REQUIRED COMPONENTS CorePrivate)
 endif()
+if (REMOTECLIENT)
+    find_package(Qt6 ${minQt6Version} QUIET COMPONENTS WebEngineWidgets)
+    if (Qt6WebEngineWidgets_FOUND)
+        set_package_properties(Qt6WebEngineWidgets PROPERTIES
+            DESCRIPTION "Qt6 module for embedding a Chromium-based web browser"
+            PURPOSE "Required by the REMOTECLIENT feature"
+        )
+    else()
+        message(WARNING "Qt6WebEngineWidgets not found, disabling the REMOTECLIENT feature")
+        set(REMOTECLIENT OFF CACHE BOOL "Enable the embedded remote WebUI client window" FORCE)
+    endif()
+endif()
 if (DBUS)
     find_package(Qt6 ${minQt6Version} REQUIRED COMPONENTS DBus)
     set_package_properties(Qt6DBus PROPERTIES
