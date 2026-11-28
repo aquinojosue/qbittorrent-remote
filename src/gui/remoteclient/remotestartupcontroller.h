@@ -35,6 +35,7 @@ public:
     explicit RemoteStartupController(QObject *parent = nullptr);
 
     void start(int timeoutMs = 10000);
+    void stop();
 
 signals:
     void timedOut();

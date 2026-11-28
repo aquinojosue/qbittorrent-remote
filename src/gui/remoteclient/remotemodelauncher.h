@@ -19,6 +19,9 @@
 
 #pragma once
 
+#include <QList>
+#include <QNetworkCookie>
+
 #include "remoteclient.h"
 
 class QWidget;
@@ -37,11 +40,14 @@ namespace RemoteModeLauncher
         Mode mode = Mode::Cancel;
         RemoteServer server;
         bool ignoreTls = false;
+        QList<QNetworkCookie> cookies;
+        QString userAgent;
     };
 
     // Persists the chosen mode, sets the remote environment accordingly and
     // restarts the application. These functions do not return normally.
-    void launchRemote(const RemoteServer &server, bool ignoreTls);
+    void launchRemote(const RemoteServer &server, bool ignoreTls
+        , const QList<QNetworkCookie> &cookies = {}, const QString &userAgent = {});
     void launchLocal();
 
     // Shows the server selection dialog (prefilled with the saved choice) with a

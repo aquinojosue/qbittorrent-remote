@@ -69,7 +69,7 @@ namespace
                         const QByteArray target = parts.value(1);
                         m_requests.append(QString::fromLatin1(method + ' ' + target));
                         m_buffers.remove(socket);
-                        respond(socket, method, target);
+                        respond(socket, method, target, headers);
                     });
                     connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
                 }
@@ -80,6 +80,7 @@ namespace
         QUrl baseUrl() const { return QUrl(u"http://127.0.0.1:%1"_s.arg(m_server.serverPort())); }
         QStringList requests() const { return m_requests; }
         void setAuthRequired(bool required) { m_authRequired = required; }
+        void setWafMode(bool enabled) { m_wafMode = enabled; }
 
     private:
         static QHash<QByteArray, QByteArray> parseHeaders(const QByteArray &block)
@@ -105,14 +106,27 @@ namespace
             return {};
         }
 
-        void respond(QTcpSocket *socket, const QByteArray &method, const QByteArray &target)
+        void respond(QTcpSocket *socket, const QByteArray &method, const QByteArray &target
+            , const QHash<QByteArray, QByteArray> &headers)
         {
             int status = 200;
             QByteArray contentType = "application/json";
             QByteArray body;
             QByteArray extra;
 
-            if ((method == "POST") && target.startsWith("/api/v2/auth/login"))
+            const bool hasWafCookie = headers.value("cookie").contains("SID=valid");
+            if (m_wafMode && !hasWafCookie)
+            {
+                status = 401;
+                contentType = "text/html";
+                body = "<html><body>Please sign in through the access portal</body></html>";
+            }
+            else if ((method == "GET") && target.startsWith("/api/v2/app/version"))
+            {
+                contentType = "text/plain";
+                body = "v5.0.0";
+            }
+            else if ((method == "POST") && target.startsWith("/api/v2/auth/login"))
             {
                 status = 204;
                 extra = "Set-Cookie: SID=valid; Path=/; HttpOnly\r\n";
@@ -248,7 +262,8 @@ namespace
                 status = 404;
             }
 
-            const QByteArray reason = (status == 200) ? "OK" : (status == 204) ? "No Content" : "Not Found";
+            const QByteArray reason = (status == 200) ? "OK" : (status == 204) ? "No Content"
+                : (status == 401) ? "Unauthorized" : "Not Found";
             QByteArray response = "HTTP/1.1 " + QByteArray::number(status) + ' ' + reason + "\r\n";
             if (!body.isEmpty())
                 response += "Content-Type: " + contentType + "\r\n";
@@ -263,6 +278,7 @@ namespace
         QTcpServer m_server;
         QHash<QTcpSocket *, QByteArray> m_buffers;
         QStringList m_requests;
+        bool m_wafMode = false;
         bool m_authRequired = true;
     };
 }
@@ -278,6 +294,7 @@ private slots:
     void testTorrentCommandForwarding();
     void testAddTorrent();
     void testPropertiesAndManagement();
+    void testWafAuthenticationAndResume();
 };
 
 void TestRemoteSession::initTestCase()
@@ -462,6 +479,29 @@ void TestRemoteSession::testPropertiesAndManagement()
     session->setAltGlobalSpeedLimitEnabled(true);
     QVERIFY(session->isAltGlobalSpeedLimitEnabled());
     QTRY_VERIFY_WITH_TIMEOUT(server.requests().contains(u"POST /api/v2/transfer/toggleSpeedLimitsMode"_s), 5000);
+
+    delete session;
+}
+
+void TestRemoteSession::testWafAuthenticationAndResume()
+{
+    FakeWebApi server;
+    QVERIFY(server.start());
+    server.setWafMode(true);
+
+    auto *session = new RemoteSession(server.baseUrl(), u"admin"_s, u"secret"_s, false);
+    QSignalSpy wafSpy(session, &RemoteSession::wafAuthenticationRequired);
+    QVERIFY2(wafSpy.wait(8000), "WAF authentication signal was not emitted");
+    QVERIFY(!session->isRestored());
+
+    QNetworkCookie cookie {QByteArrayLiteral("SID"), QByteArrayLiteral("valid")};
+    cookie.setDomain(u"127.0.0.1"_s);
+    cookie.setPath(u"/"_s);
+
+    QSignalSpy restoredSpy(session, &Session::restored);
+    session->setWafSession({cookie}, u"qbittorrent-waf-test"_s);
+    QVERIFY2(restoredSpy.wait(10000), "Remote session did not resume after WAF cookies were imported");
+    QCOMPARE(session->torrentsCount(), 1);
 
     delete session;
 }

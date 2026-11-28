@@ -436,6 +436,8 @@ void Session::initInstance()
     QString username = qEnvironmentVariable("QBT_REMOTE_USER");
     QString password = qEnvironmentVariable("QBT_REMOTE_PASS");
     bool ignoreTls = qEnvironmentVariableIntValue("QBT_REMOTE_IGNORE_TLS") != 0;
+    QByteArray cookiesData = qgetenv("QBT_REMOTE_COOKIES");
+    QString userAgent = qEnvironmentVariable("QBT_REMOTE_UA");
 
     if (remoteUrl.isEmpty())
     {
@@ -453,14 +455,23 @@ void Session::initInstance()
             qputenv("QBT_REMOTE_USER", username.toUtf8());
             qputenv("QBT_REMOTE_PASS", password.toUtf8());
             qputenv("QBT_REMOTE_IGNORE_TLS", ignoreTls ? "1" : "0");
+
+            cookiesData = RemoteModeConfig::encodeCookies(config.cookies);
+            userAgent = config.userAgent;
+            qputenv("QBT_REMOTE_COOKIES", cookiesData);
+            qputenv("QBT_REMOTE_UA", userAgent.toUtf8());
         }
     }
 
     if (!remoteUrl.isEmpty())
     {
         // Keep the effective mode/server persisted so the next launch uses it too.
-        RemoteModeConfig::saveRemote(QUrl(remoteUrl), username, password, ignoreTls);
-        sessionInstance = new RemoteSession(QUrl(remoteUrl), username, password, ignoreTls);
+        const QList<QNetworkCookie> cookies = RemoteModeConfig::decodeCookies(cookiesData);
+        RemoteModeConfig::saveRemote(QUrl(remoteUrl), username, password, ignoreTls, cookies, userAgent);
+        auto *remoteSession = new RemoteSession(QUrl(remoteUrl), username, password, ignoreTls);
+        if (!cookiesData.isEmpty() || !userAgent.isEmpty())
+            remoteSession->setWafSession(cookies, userAgent);
+        sessionInstance = remoteSession;
     }
     else
     {

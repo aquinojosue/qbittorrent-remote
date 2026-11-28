@@ -20,6 +20,7 @@
 #pragma once
 
 #include <QDialog>
+#include <QNetworkCookie>
 
 #include "remoteclient.h"
 
@@ -40,6 +41,8 @@ public:
     RemoteServer server() const;
     bool ignoreTlsErrors() const;
     bool useLocalMode() const;
+    QList<QNetworkCookie> wafCookies() const;
+    QString wafUserAgent() const;
     void setServer(const RemoteServer &server);
     void setIgnoreTls(bool ignore);
 
@@ -63,4 +66,6 @@ private:
     RemoteServer m_server;
     bool m_ignoreTls = false;
     bool m_useLocalMode = false;
+    QList<QNetworkCookie> m_wafCookies;
+    QString m_wafUserAgent;
 };

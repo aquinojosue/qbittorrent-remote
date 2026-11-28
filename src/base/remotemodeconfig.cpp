@@ -21,6 +21,9 @@
 
 #include <algorithm>
 
+#include <QJsonArray>
+#include <QJsonDocument>
+
 #include "settingvalue.h"
 
 using namespace Qt::Literals::StringLiterals;
@@ -32,6 +35,8 @@ namespace
     const QString USERNAME_KEY = u"RemoteClient/Username"_s;
     const QString PASSWORD_KEY = u"RemoteClient/Password"_s;
     const QString IGNORE_TLS_KEY = u"RemoteClient/IgnoreTls"_s;
+    const QString COOKIES_KEY = u"RemoteClient/Cookies"_s;
+    const QString USER_AGENT_KEY = u"RemoteClient/UserAgent"_s;
 }
 
 RemoteModeConfig::Config RemoteModeConfig::load()
@@ -42,6 +47,8 @@ RemoteModeConfig::Config RemoteModeConfig::load()
     config.username = SettingValue<QString>(USERNAME_KEY).get();
     config.password = SettingValue<QString>(PASSWORD_KEY).get();
     config.ignoreTls = SettingValue<bool>(IGNORE_TLS_KEY).get();
+    config.cookies = decodeCookies(SettingValue<QByteArray>(COOKIES_KEY).get());
+    config.userAgent = SettingValue<QString>(USER_AGENT_KEY).get();
     return config;
 }
 
@@ -58,7 +65,27 @@ void RemoteModeConfig::saveLocal()
     mode = u"local"_s;
 }
 
-void RemoteModeConfig::saveRemote(const QUrl &url, const QString &username, const QString &password, const bool ignoreTls)
+QByteArray RemoteModeConfig::encodeCookies(const QList<QNetworkCookie> &cookies)
+{
+    QByteArray raw;
+    for (const QNetworkCookie &cookie : cookies)
+    {
+        if (!raw.isEmpty())
+            raw.append('\n');
+        raw.append(cookie.toRawForm(QNetworkCookie::Full));
+    }
+    return raw.toBase64();
+}
+
+QList<QNetworkCookie> RemoteModeConfig::decodeCookies(const QByteArray &data)
+{
+    if (data.isEmpty())
+        return {};
+    return QNetworkCookie::parseCookies(QByteArray::fromBase64(data));
+}
+
+void RemoteModeConfig::saveRemote(const QUrl &url, const QString &username, const QString &password, const bool ignoreTls
+    , const QList<QNetworkCookie> &cookies, const QString &userAgent)
 {
     SettingValue<QString> mode {MODE_KEY};
     mode = u"remote"_s;
@@ -70,4 +97,8 @@ void RemoteModeConfig::saveRemote(const QUrl &url, const QString &username, cons
     storedPassword = password;
     SettingValue<bool> storedIgnoreTls {IGNORE_TLS_KEY};
     storedIgnoreTls = ignoreTls;
+    SettingValue<QByteArray> storedCookies {COOKIES_KEY};
+    storedCookies = encodeCookies(cookies);
+    SettingValue<QString> storedUserAgent {USER_AGENT_KEY};
+    storedUserAgent = userAgent;
 }

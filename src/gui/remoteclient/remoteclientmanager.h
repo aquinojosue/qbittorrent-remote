@@ -21,6 +21,8 @@
 
 #include <QObject>
 #include <QPointer>
+#include <QNetworkCookie>
+#include <QList>
 
 class QWidget;
 struct RemoteServer;
@@ -41,7 +43,8 @@ public slots:
     void restartInLocalMode();
 
 private:
-    void restartInRemoteMode(const RemoteServer &server, bool ignoreTlsErrors);
+    void restartInRemoteMode(const RemoteServer &server, bool ignoreTlsErrors
+        , const QList<QNetworkCookie> &cookies, const QString &userAgent);
 
     QPointer<QWidget> m_dialogParent;
 };

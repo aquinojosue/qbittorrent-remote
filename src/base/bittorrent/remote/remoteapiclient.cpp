@@ -22,6 +22,7 @@
 #include <QHttpMultiPart>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
+#include <QNetworkCookieJar>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSslError>
@@ -57,6 +58,28 @@ namespace BitTorrent
         return m_base;
     }
 
+    void RemoteApiClient::setCookies(const QList<QNetworkCookie> &cookies)
+    {
+        if (m_net->cookieJar())
+            m_net->cookieJar()->setCookiesFromUrl(cookies, m_base);
+        m_hasCookies = !cookies.isEmpty();
+    }
+
+    void RemoteApiClient::setUserAgent(const QString &userAgent)
+    {
+        m_userAgent = userAgent;
+    }
+
+    QString RemoteApiClient::loginPortalError()
+    {
+        return u"login-portal"_s;
+    }
+
+    QString RemoteApiClient::authRequiredError()
+    {
+        return u"auth-required"_s;
+    }
+
     QUrl RemoteApiClient::endpointUrl(const QString &path) const
     {
         QUrl url = m_base;
@@ -76,7 +99,8 @@ namespace BitTorrent
         request.setRawHeader("Referer", referer.toEncoded());
         const QString port = (m_base.port() > 0) ? u":%1"_s.arg(m_base.port()) : QString();
         request.setRawHeader("Origin", (m_base.scheme() + u"://"_s + m_base.host() + port).toUtf8());
-        request.setHeader(QNetworkRequest::UserAgentHeader, u"qBittorrent-remote-client"_s);
+        request.setHeader(QNetworkRequest::UserAgentHeader
+            , m_userAgent.isEmpty() ? u"qBittorrent-remote-client"_s : m_userAgent);
         if (!m_apiKey.isEmpty())
             request.setRawHeader("Authorization", "Bearer " + m_apiKey.toUtf8());
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
@@ -99,6 +123,40 @@ namespace BitTorrent
             return;
         }
 
+        // When WAF/proxy cookies have been imported, the existing browser session may
+        // already authenticate us; do not require credentials in that case.
+        if (m_hasCookies)
+        {
+            QNetworkReply *probe = m_net->get(buildRequest(u"/api/v2/app/version"_s, {}));
+            connect(probe, &QNetworkReply::finished, this, [this, probe, callback]
+            {
+                const int status = probe->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                const QByteArray body = probe->readAll();
+                const QByteArray contentType = probe->header(QNetworkRequest::ContentTypeHeader).toByteArray();
+                probe->deleteLater();
+                if ((status == 200) && !isHtml(body, contentType))
+                {
+                    callback(true, {});
+                    return;
+                }
+                if (isHtml(body, contentType))
+                {
+                    callback(false, loginPortalError());
+                    return;
+                }
+                if (!m_user.isEmpty() || !m_pass.isEmpty())
+                    loginWithCredentials(callback);
+                else
+                    callback(false, authRequiredError());
+            });
+            return;
+        }
+
+        loginWithCredentials(callback);
+    }
+
+    void RemoteApiClient::loginWithCredentials(const VoidCallback &callback)
+    {
         QNetworkRequest request = buildRequest(u"/api/v2/auth/login"_s, {});
         request.setHeader(QNetworkRequest::ContentTypeHeader, u"application/x-www-form-urlencoded"_s);
 
@@ -163,10 +221,14 @@ namespace BitTorrent
                 callback(false, {}, errorString);
                 return;
             }
-            if (isHtml(body, contentType) || (status == 401) || (status == 403))
+            if (isHtml(body, contentType))
             {
-                callback(false, {}, (status == 401) || (status == 403)
-                    ? tr("Authentication required") : tr("Unexpected login/proxy page"));
+                callback(false, {}, loginPortalError());
+                return;
+            }
+            if ((status == 401) || (status == 403))
+            {
+                callback(false, {}, authRequiredError());
                 return;
             }
             if (status != 200)
@@ -204,12 +266,12 @@ namespace BitTorrent
             }
             if (isHtml(body, contentType))
             {
-                callback(false, tr("Unexpected login/proxy page"));
+                callback(false, loginPortalError());
                 return;
             }
             if ((status == 401) || (status == 403))
             {
-                callback(false, tr("Authentication failed"));
+                callback(false, authRequiredError());
                 return;
             }
             if ((status != 200) && (status != 204))

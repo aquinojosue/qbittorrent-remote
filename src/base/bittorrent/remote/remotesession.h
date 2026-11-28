@@ -21,6 +21,7 @@
 
 #include <QHash>
 #include <QJsonObject>
+#include <QNetworkCookie>
 #include <QJsonValue>
 #include <QList>
 #include <QString>
@@ -55,6 +56,10 @@ namespace BitTorrent
 
         void start();
         void postCommand(const QString &path, const QUrlQuery &form = {});
+        // Apply cookies/UA captured by the embedded browser after a WAF/proxy login.
+        void setWafSession(const QList<QNetworkCookie> &cookies, const QString &userAgent);
+        QUrl serverUrl() const;
+        bool ignoreTlsErrors() const;
         void getJson(const QString &path, const QUrlQuery &query, const RemoteApiClient::JsonCallback &callback);
 
         Path savePath() const override;
@@ -267,7 +272,14 @@ namespace BitTorrent
         void setDownloadPath(const Path &path) override;
         void setDownloadPathEnabled(bool enabled) override;
 
+    signals:
+        // The server answered with a login/WAF page instead of the API. The GUI must
+        // reopen the embedded browser so the user can authenticate, then call
+        // setWafSession() with the captured cookies.
+        void wafAuthenticationRequired();
+
     private:
+        void notifyWafRequired();
         bool prefBool(const QString &key, bool defaultValue = false) const;
         int prefInt(const QString &key, int defaultValue = 0) const;
         double prefDouble(const QString &key, double defaultValue = 0) const;
@@ -306,6 +318,9 @@ namespace BitTorrent
         bool m_restored = false;
         bool m_paused = false;
         bool m_listening = false;
+        bool m_started = false;
+        bool m_wafNotified = false;
+        bool m_ignoreTlsErrors = false;
         bool m_altSpeed = false;
         int m_dlRateLimit = 0;
         int m_upRateLimit = 0;

@@ -45,6 +45,11 @@ void RemoteStartupController::start(const int timeoutMs)
     m_timer->start(timeoutMs);
 }
 
+void RemoteStartupController::stop()
+{
+    m_timer->stop();
+}
+
 void RemoteStartupController::onTimeout()
 {
     if (m_handled)

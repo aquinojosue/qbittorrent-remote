@@ -51,6 +51,7 @@ namespace BitTorrent
         , m_logTimer {new QTimer(this)}
     {
         m_api->configure(baseUrl, username, password, ignoreTlsErrors);
+        m_ignoreTlsErrors = ignoreTlsErrors;
         m_pollTimer->setSingleShot(true);
         connect(m_pollTimer, &QTimer::timeout, this, &RemoteSession::poll);
 
@@ -66,7 +67,38 @@ namespace BitTorrent
 
     void RemoteSession::start()
     {
+        m_started = true;
         login();
+    }
+
+    void RemoteSession::setWafSession(const QList<QNetworkCookie> &cookies, const QString &userAgent)
+    {
+        m_api->setCookies(cookies);
+        m_api->setUserAgent(userAgent);
+        m_wafNotified = false;
+        if (m_started)
+        {
+            m_pollTimer->stop();
+            login();
+        }
+    }
+
+    QUrl RemoteSession::serverUrl() const
+    {
+        return m_api->baseUrl();
+    }
+
+    bool RemoteSession::ignoreTlsErrors() const
+    {
+        return m_ignoreTlsErrors;
+    }
+
+    void RemoteSession::notifyWafRequired()
+    {
+        if (m_wafNotified)
+            return;
+        m_wafNotified = true;
+        emit wafAuthenticationRequired();
     }
 
     void RemoteSession::login()
@@ -75,10 +107,13 @@ namespace BitTorrent
         {
             if (!ok)
             {
+                if (error == RemoteApiClient::loginPortalError())
+                    notifyWafRequired();
                 qWarning("Remote session login failed: %s", qUtf8Printable(error));
                 QTimer::singleShot(RETRY_INTERVAL, this, &RemoteSession::login);
                 return;
             }
+            m_wafNotified = false;
             loadPreferences();
             m_logTimer->start(3000);
         });
@@ -92,11 +127,23 @@ namespace BitTorrent
         {
             if (!ok)
             {
+                if (error == RemoteApiClient::loginPortalError())
+                {
+                    notifyWafRequired();
+                }
+                else if (error == RemoteApiClient::authRequiredError())
+                {
+                    // Session expired; try to sign in again before resuming polling.
+                    login();
+                    return;
+                }
+
                 qWarning("Remote session sync failed: %s", qUtf8Printable(error));
                 m_pollTimer->start(RETRY_INTERVAL);
                 return;
             }
 
+            m_wafNotified = false;
             handleMainData(doc.object());
             m_pollTimer->start(POLL_INTERVAL);
         });

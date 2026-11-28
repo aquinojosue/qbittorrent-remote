@@ -42,16 +42,18 @@ void RemoteClientManager::showConnectDialog()
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(dialog, &QDialog::accepted, this, [this, dialog]
     {
-        restartInRemoteMode(dialog->server(), dialog->ignoreTlsErrors());
+        restartInRemoteMode(dialog->server(), dialog->ignoreTlsErrors()
+            , dialog->wafCookies(), dialog->wafUserAgent());
     });
     dialog->open();
 }
 
-void RemoteClientManager::restartInRemoteMode(const RemoteServer &server, const bool ignoreTlsErrors)
+void RemoteClientManager::restartInRemoteMode(const RemoteServer &server, const bool ignoreTlsErrors
+    , const QList<QNetworkCookie> &cookies, const QString &userAgent)
 {
     QMessageBox::information(m_dialogParent.data(), tr("Remote mode"),
         tr("qBittorrent will restart and display the remote instance with its native interface."));
-    RemoteModeLauncher::launchRemote(server, ignoreTlsErrors);
+    RemoteModeLauncher::launchRemote(server, ignoreTlsErrors, cookies, userAgent);
 }
 
 void RemoteClientManager::restartInLocalMode()

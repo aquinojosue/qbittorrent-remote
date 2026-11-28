@@ -48,6 +48,7 @@
 #include <QDebug>
 #include <QLibraryInfo>
 #include <QMetaObject>
+#include <QPointer>
 #include <QProcess>
 
 #ifndef DISABLE_GUI
@@ -102,6 +103,10 @@
 #include "gui/mainwindow.h"
 #ifdef QBT_REMOTECLIENT
 #include "gui/remoteclient/remotestartupcontroller.h"
+#include "base/bittorrent/remote/remotesession.h"
+#endif
+#ifdef QBT_REMOTECLIENT_WEBENGINE
+#include "gui/remoteclient/wafauthdialog.h"
 #endif
 #include "gui/shutdownconfirmdialog.h"
 #include "gui/uithememanager.h"
@@ -956,9 +961,10 @@ int Application::exec()
 #endif
 
 #ifdef QBT_REMOTECLIENT
+    RemoteStartupController *remoteStartup = nullptr;
     if (BitTorrent::Session::isRemoteMode())
     {
-        auto *remoteStartup = new RemoteStartupController(this);
+        remoteStartup = new RemoteStartupController(this);
         connect(remoteStartup, &RemoteStartupController::timedOut, this, [this]
         {
             // Do not close the dialog: closing emits canceled() which is wired to quit().
@@ -967,6 +973,56 @@ int Application::exec()
         });
         remoteStartup->start(RemoteModeConfig::connectTimeoutMs());
     }
+
+#ifdef QBT_REMOTECLIENT_WEBENGINE
+    if (auto *remoteSession = qobject_cast<BitTorrent::RemoteSession *>(BitTorrent::Session::instance()))
+    {
+        connect(remoteSession, &BitTorrent::RemoteSession::wafAuthenticationRequired, this
+            , [this, remoteSession, remoteStartup]
+        {
+            static QPointer<WafAuthDialog> authDialog;
+            if (authDialog)
+            {
+                authDialog->raise();
+                authDialog->activateWindow();
+                return;
+            }
+
+            if (remoteStartup)
+                remoteStartup->stop();
+            // QProgressDialog auto-shows on a zero timer, which may land after this
+            // handler; hide it now and once more after the event loop turn.
+            if (m_startupProgressDialog)
+                m_startupProgressDialog->hide();
+            QTimer::singleShot(0, this, [this]
+            {
+                if (m_startupProgressDialog)
+                    m_startupProgressDialog->hide();
+            });
+
+            auto *dialog = new WafAuthDialog(remoteSession->serverUrl(), remoteSession->ignoreTlsErrors(), m_window);
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            authDialog = dialog;
+            connect(dialog, &QDialog::finished, this, [this, remoteSession, remoteStartup, dialog](const int result)
+            {
+                if (remoteStartup)
+                    remoteStartup->start(RemoteModeConfig::connectTimeoutMs());
+
+                if (result != QDialog::Accepted)
+                    return;
+
+                const QList<QNetworkCookie> cookies = dialog->cookies();
+                const QString userAgent = dialog->userAgent();
+                remoteSession->setWafSession(cookies, userAgent);
+
+                const RemoteModeConfig::Config config = RemoteModeConfig::load();
+                RemoteModeConfig::saveRemote(remoteSession->serverUrl(), config.username, config.password
+                    , remoteSession->ignoreTlsErrors(), cookies, userAgent);
+            });
+            dialog->open();
+        });
+    }
+#endif
 #endif
 
     connect(BitTorrent::Session::instance(), &BitTorrent::Session::restored, this, [this]
@@ -1034,6 +1090,7 @@ int Application::exec()
 #endif
 
         delete m_startupProgressDialog;
+        m_startupProgressDialog = nullptr;
 #endif // DISABLE_GUI
 
 #ifndef DISABLE_WEBUI

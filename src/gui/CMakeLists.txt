@@ -272,6 +272,16 @@ if (REMOTECLIENT)
         remoteclient/remoteconnectdialog.cpp
     )
     target_compile_definitions(qbt_gui PUBLIC QBT_REMOTECLIENT)
+
+    find_package(Qt6 ${minQt6Version} QUIET COMPONENTS WebEngineWidgets)
+    if (Qt6WebEngineWidgets_FOUND)
+        target_sources(qbt_gui PRIVATE
+            remoteclient/wafauthdialog.h
+            remoteclient/wafauthdialog.cpp
+        )
+        target_link_libraries(qbt_gui PRIVATE Qt::WebEngineWidgets)
+        target_compile_definitions(qbt_gui PUBLIC QBT_REMOTECLIENT_WEBENGINE)
+    endif()
 endif()
 
 target_sources(qbt_gui INTERFACE about.qrc)

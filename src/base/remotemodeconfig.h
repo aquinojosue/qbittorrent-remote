@@ -19,6 +19,8 @@
 
 #pragma once
 
+#include <QList>
+#include <QNetworkCookie>
 #include <QString>
 #include <QUrl>
 
@@ -34,11 +36,19 @@ namespace RemoteModeConfig
         QString username;
         QString password;
         bool ignoreTls = false;
+        // Cookies captured by the embedded browser after a WAF/proxy login, and its
+        // User-Agent (WAF sessions are often bound to it).
+        QList<QNetworkCookie> cookies;
+        QString userAgent;
     };
 
     Config load();
     // Startup connection timeout in milliseconds (default 10s, clamped 1s..120s).
     int connectTimeoutMs();
     void saveLocal();
-    void saveRemote(const QUrl &url, const QString &username, const QString &password, bool ignoreTls);
+    void saveRemote(const QUrl &url, const QString &username, const QString &password, bool ignoreTls
+        , const QList<QNetworkCookie> &cookies = {}, const QString &userAgent = {});
+
+    QByteArray encodeCookies(const QList<QNetworkCookie> &cookies);
+    QList<QNetworkCookie> decodeCookies(const QByteArray &data);
 }

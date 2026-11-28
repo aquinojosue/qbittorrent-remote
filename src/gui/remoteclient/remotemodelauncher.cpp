@@ -48,12 +48,15 @@ namespace
     }
 }
 
-void RemoteModeLauncher::launchRemote(const RemoteServer &server, const bool ignoreTls)
+void RemoteModeLauncher::launchRemote(const RemoteServer &server, const bool ignoreTls
+    , const QList<QNetworkCookie> &cookies, const QString &userAgent)
 {
-    qInfo("Remote mode launcher: restarting into remote mode");
-    RemoteModeConfig::saveRemote(server.url, server.username, server.password, ignoreTls);
+    qInfo("Remote mode launcher: restarting into remote mode (cookies: %lld)", static_cast<long long>(cookies.size()));
+    RemoteModeConfig::saveRemote(server.url, server.username, server.password, ignoreTls, cookies, userAgent);
     RemoteServerStore::addOrUpdate(server);
     setRemoteEnvironment(server, ignoreTls);
+    qputenv("QBT_REMOTE_COOKIES", RemoteModeConfig::encodeCookies(cookies));
+    qputenv("QBT_REMOTE_UA", userAgent.toUtf8());
     restartApplication();
 }
 
@@ -104,7 +107,8 @@ RemoteModeLauncher::DialogResult RemoteModeLauncher::prompt(QWidget *parent)
     if (dialog.useLocalMode())
         return {.mode = DialogResult::Mode::Local};
 
-    return {.mode = DialogResult::Mode::Remote, .server = dialog.server(), .ignoreTls = dialog.ignoreTlsErrors()};
+    return {.mode = DialogResult::Mode::Remote, .server = dialog.server(), .ignoreTls = dialog.ignoreTlsErrors()
+        , .cookies = dialog.wafCookies(), .userAgent = dialog.wafUserAgent()};
 }
 
 void RemoteModeLauncher::restartApplication()

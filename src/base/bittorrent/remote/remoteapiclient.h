@@ -22,6 +22,7 @@
 #include <functional>
 
 #include <QJsonDocument>
+#include <QNetworkCookie>
 #include <QObject>
 #include <QUrl>
 #include <QUrlQuery>
@@ -48,6 +49,10 @@ namespace BitTorrent
 
         void configure(const QUrl &baseUrl, const QString &username, const QString &password, bool ignoreTlsErrors);
         QUrl baseUrl() const;
+        void setCookies(const QList<QNetworkCookie> &cookies);
+        void setUserAgent(const QString &userAgent);
+        static QString loginPortalError();
+        static QString authRequiredError();
 
         void login(const VoidCallback &callback);
         void get(const QString &path, const QUrlQuery &query, const JsonCallback &callback);
@@ -56,6 +61,7 @@ namespace BitTorrent
             const QByteArray &content, const VoidCallback &callback);
 
     private:
+        void loginWithCredentials(const VoidCallback &callback);
         QNetworkRequest buildRequest(const QString &path, const QUrlQuery &query) const;
         QUrl endpointUrl(const QString &path) const;
         void handleJson(QNetworkReply *reply, const JsonCallback &callback);
@@ -68,5 +74,7 @@ namespace BitTorrent
         QString m_pass;
         QString m_apiKey;
         bool m_ignoreTlsErrors = false;
+        bool m_hasCookies = false;
+        QString m_userAgent;
     };
 }

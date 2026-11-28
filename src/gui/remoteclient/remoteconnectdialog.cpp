@@ -19,6 +19,10 @@
 
 #include "remoteconnectdialog.h"
 
+#ifdef QBT_REMOTECLIENT_WEBENGINE
+#include "wafauthdialog.h"
+#endif
+
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -129,8 +133,24 @@ RemoteConnectDialog::RemoteConnectDialog(QWidget *parent)
             acceptServer();
             break;
         case RemotePreflight::Result::LoginPortal:
-            QMessageBox::information(this, tr("Login portal"), summary);
-            acceptServer();
+            {
+#ifdef QBT_REMOTECLIENT_WEBENGINE
+                WafAuthDialog authDialog(m_server.url, m_ignoreTls, this);
+                if (authDialog.exec() == QDialog::Accepted)
+                {
+                    m_wafCookies = authDialog.cookies();
+                    m_wafUserAgent = authDialog.userAgent();
+                    acceptServer();
+                }
+                else
+                {
+                    m_connectButton->setEnabled(true);
+                }
+#else
+                QMessageBox::information(this, tr("Login portal"), summary);
+                acceptServer();
+#endif
+            }
             break;
         case RemotePreflight::Result::InvalidCredentials:
             {
@@ -168,6 +188,16 @@ bool RemoteConnectDialog::ignoreTlsErrors() const
 bool RemoteConnectDialog::useLocalMode() const
 {
     return m_useLocalMode;
+}
+
+QList<QNetworkCookie> RemoteConnectDialog::wafCookies() const
+{
+    return m_wafCookies;
+}
+
+QString RemoteConnectDialog::wafUserAgent() const
+{
+    return m_wafUserAgent;
 }
 
 void RemoteConnectDialog::setServer(const RemoteServer &server)
@@ -213,6 +243,8 @@ void RemoteConnectDialog::selectServerFromInput()
 void RemoteConnectDialog::connectClicked()
 {
     m_useLocalMode = false;
+    m_wafCookies.clear();
+    m_wafUserAgent.clear();
     const QUrl url = RemoteServer::parseUrl(m_urlEdit->text(), m_httpsCheck->isChecked());
     if (!url.isValid())
     {
