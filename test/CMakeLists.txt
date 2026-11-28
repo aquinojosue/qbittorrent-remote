@@ -68,17 +68,20 @@ if (REMOTECLIENT)
     add_test(NAME testremoteserver COMMAND testremoteserver)
     add_dependencies(check testremoteserver)
 
-    add_executable(testremoteclientintegration
-        testremoteclientintegration.cpp
-        ../src/gui/remoteclient/remoteclient.cpp
-        ../src/gui/remoteclient/remoteconnectdialog.cpp
-        ../src/gui/remoteclient/remoteclientwindow.cpp
-    )
-    target_link_libraries(testremoteclientintegration PRIVATE
-        Qt::Test Qt::Network Qt::Widgets Qt::WebEngineWidgets qbt_base
-    )
-    add_test(NAME testremoteclientintegration COMMAND testremoteclientintegration)
-    set_tests_properties(testremoteclientintegration PROPERTIES ENVIRONMENT
-        "QT_QPA_PLATFORM=offscreen;QTWEBENGINE_DISABLE_SANDBOX=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu")
-    add_dependencies(check testremoteclientintegration)
+    find_package(Qt6 ${minQt6Version} QUIET COMPONENTS WebEngineWidgets)
+    if (Qt6WebEngineWidgets_FOUND)
+        add_executable(testremoteclientintegration
+            testremoteclientintegration.cpp
+            ../src/gui/remoteclient/remoteclient.cpp
+            ../src/gui/remoteclient/remoteconnectdialog.cpp
+            ../src/gui/remoteclient/remoteclientwindow.cpp
+        )
+        target_link_libraries(testremoteclientintegration PRIVATE
+            Qt::Test Qt::Network Qt::Widgets Qt::WebEngineWidgets qbt_base
+        )
+        add_test(NAME testremoteclientintegration COMMAND testremoteclientintegration)
+        set_tests_properties(testremoteclientintegration PROPERTIES ENVIRONMENT
+            "QT_QPA_PLATFORM=offscreen;QTWEBENGINE_DISABLE_SANDBOX=1;QTWEBENGINE_CHROMIUM_FLAGS=--disable-gpu")
+        add_dependencies(check testremoteclientintegration)
+    endif()
 endif()

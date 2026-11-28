@@ -268,12 +268,9 @@ if (REMOTECLIENT)
         remoteclient/remotemodelauncher.cpp
         remoteclient/remotestartupcontroller.h
         remoteclient/remotestartupcontroller.cpp
-        remoteclient/remoteclientwindow.h
-        remoteclient/remoteclientwindow.cpp
         remoteclient/remoteconnectdialog.h
         remoteclient/remoteconnectdialog.cpp
     )
-    target_link_libraries(qbt_gui PRIVATE Qt::WebEngineWidgets)
     target_compile_definitions(qbt_gui PUBLIC QBT_REMOTECLIENT)
 endif()
 
