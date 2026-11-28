@@ -45,20 +45,216 @@
 #include "global.h"
 #include "path.h"
 #include "profile.h"
+#include "remotepreferences.h"
 #include "settingsstorage.h"
 #include "utils/fs.h"
+#include "utils/string.h"
 
 namespace
 {
+    bool isRemotePreferencesMode()
+    {
+        return !qEnvironmentVariableIsEmpty("QBT_REMOTE_URL");
+    }
+
+    // Maps a local Preferences key to the corresponding remote app/preferences key.
+    // Returns an empty string for client-local settings that must stay local.
+    QString remoteKeyFor(const QString &key)
+    {
+        static const QHash<QString, QString> keys
+        {
+            {u"Preferences/MailNotification/enabled"_s, u"mail_notification_enabled"_s},
+            {u"Preferences/MailNotification/sender"_s, u"mail_notification_sender"_s},
+            {u"Preferences/MailNotification/email"_s, u"mail_notification_email"_s},
+            {u"Preferences/MailNotification/smtp_server"_s, u"mail_notification_smtp"_s},
+            {u"Preferences/MailNotification/SMTPEncryptionType"_s, u"mail_notification_encryption_type"_s},
+            {u"Preferences/MailNotification/req_auth"_s, u"mail_notification_auth_enabled"_s},
+            {u"Preferences/MailNotification/username"_s, u"mail_notification_username"_s},
+            {u"Preferences/MailNotification/password"_s, u"mail_notification_password"_s},
+            {u"Preferences/Scheduler/start_time"_s, u"@scheduler_start"_s},
+            {u"Preferences/Scheduler/end_time"_s, u"@scheduler_end"_s},
+            {u"Preferences/Scheduler/days"_s, u"scheduler_days"_s},
+            {u"Preferences/DynDNS/Enabled"_s, u"dyndns_enabled"_s},
+            {u"Preferences/DynDNS/Service"_s, u"dyndns_service"_s},
+            {u"Preferences/DynDNS/DomainName"_s, u"dyndns_domain"_s},
+            {u"Preferences/DynDNS/Username"_s, u"dyndns_username"_s},
+            {u"Preferences/DynDNS/Password"_s, u"dyndns_password"_s},
+            {u"AutoRun/OnTorrentAdded/Enabled"_s, u"autorun_on_torrent_added_enabled"_s},
+            {u"AutoRun/OnTorrentAdded/Program"_s, u"autorun_on_torrent_added_program"_s},
+            {u"AutoRun/enabled"_s, u"autorun_enabled"_s},
+            {u"AutoRun/program"_s, u"autorun_program"_s},
+            {u"Network/Proxy/Profiles/BitTorrent"_s, u"proxy_bittorrent"_s},
+            {u"Network/Proxy/Profiles/RSS"_s, u"proxy_rss"_s},
+            {u"Network/Proxy/Profiles/Misc"_s, u"proxy_misc"_s},
+            {u"WebUI/Address"_s, u"web_ui_address"_s},
+            {u"WebUI/Port"_s, u"web_ui_port"_s},
+            {u"WebUI/UseUPnP"_s, u"web_ui_upnp"_s},
+            {u"WebUI/Username"_s, u"web_ui_username"_s},
+            {u"WebUI/APIKey"_s, u"web_ui_api_key"_s},
+            {u"WebUI/MaxAuthenticationFailCount"_s, u"web_ui_max_auth_fail_count"_s},
+            {u"WebUI/BanDuration"_s, u"web_ui_ban_duration"_s},
+            {u"WebUI/SessionTimeout"_s, u"web_ui_session_timeout"_s},
+            {u"WebUI/SessionsCountLimit"_s, u"web_ui_sessions_count_limit"_s},
+            {u"WebUI/ClickjackingProtection"_s, u"web_ui_clickjacking_protection_enabled"_s},
+            {u"WebUI/CSRFProtection"_s, u"web_ui_csrf_protection_enabled"_s},
+            {u"WebUI/SecureCookie"_s, u"web_ui_secure_cookie_enabled"_s},
+            {u"WebUI/HostHeaderValidation"_s, u"web_ui_host_header_validation_enabled"_s},
+            {u"WebUI/HTTPS/Enabled"_s, u"use_https"_s},
+            {u"WebUI/HTTPS/CertificatePath"_s, u"web_ui_https_cert_path"_s},
+            {u"WebUI/HTTPS/KeyPath"_s, u"web_ui_https_key_path"_s},
+            {u"WebUI/AlternativeUIEnabled"_s, u"alternative_webui_enabled"_s},
+            {u"WebUI/RootFolder"_s, u"alternative_webui_path"_s},
+            {u"WebUI/CustomHTTPHeadersEnabled"_s, u"web_ui_use_custom_http_headers_enabled"_s},
+            {u"WebUI/CustomHTTPHeaders"_s, u"web_ui_custom_http_headers"_s},
+            {u"WebUI/ReverseProxySupportEnabled"_s, u"web_ui_reverse_proxy_enabled"_s},
+            {u"WebUI/TrustedReverseProxiesList"_s, u"web_ui_reverse_proxies_list"_s},
+            {u"WebUI/ServerDomains"_s, u"web_ui_domain_list"_s},
+            {u"WebUI/LocalHostAuth"_s, u"bypass_local_auth"_s},
+            {u"WebUI/AuthSubnetWhitelistEnabled"_s, u"bypass_auth_subnet_whitelist_enabled"_s},
+            {u"WebUI/AuthSubnetWhitelist"_s, u"bypass_auth_subnet_whitelist"_s}
+        };
+        return keys.value(key);
+    }
+
+    template <typename T>
+    T remoteValue(const QString &remoteKey, const T &defaultValue)
+    {
+        RemotePreferences *prefs = RemotePreferences::instance();
+        if constexpr (std::same_as<T, bool>)
+        {
+            return prefs->getBool(remoteKey, defaultValue);
+        }
+        else if constexpr (std::is_integral_v<T>)
+        {
+            return static_cast<T>(prefs->getInt(remoteKey, static_cast<int>(defaultValue)));
+        }
+        else if constexpr (std::same_as<T, QString>)
+        {
+            return prefs->getString(remoteKey, defaultValue);
+        }
+        else if constexpr (std::same_as<T, Path>)
+        {
+            return Path(prefs->getString(remoteKey, defaultValue.data()));
+        }
+        else if constexpr (std::same_as<T, QStringList>)
+        {
+            const QVariant value = prefs->get(remoteKey);
+            return value.canConvert<QStringList>() ? value.toStringList() : value.toString().split(u'\n', Qt::SkipEmptyParts);
+        }
+        else if constexpr (std::is_enum_v<T>)
+        {
+            if constexpr (std::same_as<T, Net::SMTPEncryptionType>)
+                return Utils::String::toEnum(prefs->getString(remoteKey), defaultValue);
+            else
+                return static_cast<T>(prefs->getInt(remoteKey, static_cast<int>(defaultValue)));
+        }
+        else
+        {
+            return defaultValue;
+        }
+    }
+
     template <typename T>
     T value(const QString &key, const T &defaultValue = {})
     {
+        if (isRemotePreferencesMode())
+        {
+            const QString remoteKey = remoteKeyFor(key);
+            if (!remoteKey.isEmpty())
+            {
+                if (remoteKey == u"@scheduler_start"_s)
+                {
+                    if constexpr (std::same_as<T, QTime>)
+                        return QTime(RemotePreferences::instance()->getInt(u"schedule_from_hour"_s, 8)
+                            , RemotePreferences::instance()->getInt(u"schedule_from_min"_s, 0));
+                }
+                else if (remoteKey == u"@scheduler_end"_s)
+                {
+                    if constexpr (std::same_as<T, QTime>)
+                        return QTime(RemotePreferences::instance()->getInt(u"schedule_to_hour"_s, 20)
+                            , RemotePreferences::instance()->getInt(u"schedule_to_min"_s, 0));
+                }
+                else
+                {
+                    static const QSet<QString> invertedKeys {u"WebUI/LocalHostAuth"_s};
+                    if constexpr (std::same_as<T, bool>)
+                    {
+                        if (invertedKeys.contains(key))
+                            return !remoteValue(remoteKey, !defaultValue);
+                    }
+                    return remoteValue(remoteKey, defaultValue);
+                }
+            }
+        }
         return SettingsStorage::instance()->loadValue(key, defaultValue);
     }
 
     template <typename T>
     void setValue(const QString &key, const T &value)
     {
+        if (isRemotePreferencesMode())
+        {
+            const QString remoteKey = remoteKeyFor(key);
+            if (!remoteKey.isEmpty())
+            {
+                RemotePreferences *prefs = RemotePreferences::instance();
+                if (remoteKey == u"@scheduler_start"_s)
+                {
+                    if constexpr (std::same_as<T, QTime>)
+                    {
+                        prefs->set(u"schedule_from_hour"_s, value.hour());
+                        prefs->set(u"schedule_from_min"_s, value.minute());
+                        return;
+                    }
+                }
+                else if (remoteKey == u"@scheduler_end"_s)
+                {
+                    if constexpr (std::same_as<T, QTime>)
+                    {
+                        prefs->set(u"schedule_to_hour"_s, value.hour());
+                        prefs->set(u"schedule_to_min"_s, value.minute());
+                        return;
+                    }
+                }
+                else
+                {
+                    static const QSet<QString> invertedKeys {u"WebUI/LocalHostAuth"_s};
+                    if constexpr (std::same_as<T, bool>)
+                    {
+                        prefs->set(remoteKey, invertedKeys.contains(key) ? !value : value);
+                        return;
+                    }
+                    else if constexpr (std::is_integral_v<T>)
+                    {
+                        prefs->set(remoteKey, static_cast<int>(value));
+                        return;
+                    }
+                    else if constexpr (std::same_as<T, QString>)
+                    {
+                        prefs->set(remoteKey, value);
+                        return;
+                    }
+                    else if constexpr (std::same_as<T, Path>)
+                    {
+                        prefs->set(remoteKey, value.data());
+                        return;
+                    }
+                    else if constexpr (std::same_as<T, QStringList>)
+                    {
+                        prefs->set(remoteKey, value.join(u'\n'));
+                        return;
+                    }
+                    else if constexpr (std::is_enum_v<T>)
+                    {
+                        if constexpr (std::same_as<T, Net::SMTPEncryptionType>)
+                            prefs->set(remoteKey, Utils::String::fromEnum(value));
+                        else
+                            prefs->set(remoteKey, static_cast<int>(value));
+                        return;
+                    }
+                }
+            }
+        }
         SettingsStorage::instance()->storeValue(key, value);
     }
 

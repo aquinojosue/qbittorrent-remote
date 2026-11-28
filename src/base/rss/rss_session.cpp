@@ -51,6 +51,7 @@
 #include "rss_article.h"
 #include "rss_feed.h"
 #include "rss_folder.h"
+#include "base/search/remotesearchclient.h"
 #include "rss_item.h"
 
 const QString CONF_FOLDER_NAME = u"rss"_s;
@@ -71,6 +72,12 @@ Session::Session()
 {
     Q_ASSERT(!m_instance); // only one instance is allowed
     m_instance = this;
+
+    if (isRemoteMode())
+    {
+        initRemoteSession();
+        return;
+    }
 
     m_confFileStorage = new AsyncFileStorage(specialFolderLocation(SpecialFolder::Config) / Path(CONF_FOLDER_NAME));
     m_confFileStorage->moveToThread(m_workingThread.get());
@@ -133,13 +140,46 @@ Session::~Session()
     qDebug() << "RSS Session deleted.";
 }
 
+void Session::initInstance()
+{
+    if (!m_instance)
+        new Session;
+}
+
+void Session::freeInstance()
+{
+    delete m_instance;
+}
+
 Session *Session::instance()
 {
     return m_instance;
 }
 
+bool Session::isRemoteMode()
+{
+    return !qEnvironmentVariableIsEmpty("QBT_REMOTE_URL");
+}
+
+bool Session::isRemote() const
+{
+    return m_remoteMode;
+}
+
 nonstd::expected<Folder *, QString> Session::addFolder(const QString &path)
 {
+    if (m_remoteMode)
+    {
+        QUrlQuery form;
+        form.addQueryItem(u"path"_s, path);
+        RemoteSearchClient::instance()->post(u"/api/v2/rss/addFolder"_s, form);
+        refreshRemoteTree();
+        auto *folder = qobject_cast<Folder *>(itemByPath(path));
+        if (!folder)
+            return nonstd::make_unexpected(tr("Folder was not created."));
+        return folder;
+    }
+
     const nonstd::expected<Folder *, QString> result = prepareItemDest(path);
     if (!result)
         return nonstd::make_unexpected(result.error());
@@ -153,6 +193,20 @@ nonstd::expected<Folder *, QString> Session::addFolder(const QString &path)
 
 nonstd::expected<Feed *, QString> Session::addFeed(const QString &url, const QString &path, const std::chrono::seconds refreshInterval)
 {
+    if (m_remoteMode)
+    {
+        QUrlQuery form;
+        form.addQueryItem(u"url"_s, url);
+        form.addQueryItem(u"path"_s, path);
+        form.addQueryItem(u"refreshInterval"_s, QString::number(refreshInterval.count()));
+        RemoteSearchClient::instance()->post(u"/api/v2/rss/addFeed"_s, form);
+        refreshRemoteTree();
+        auto *feed = qobject_cast<Feed *>(itemByPath(path));
+        if (!feed)
+            return nonstd::make_unexpected(tr("Feed was not created."));
+        return feed;
+    }
+
     if (m_feedsByURL.contains(url))
         return nonstd::make_unexpected(tr("RSS feed with given URL already exists: %1.").arg(url));
 
@@ -182,6 +236,16 @@ nonstd::expected<void, QString> Session::setFeedURL(const QString &path, const Q
 nonstd::expected<void, QString> Session::setFeedURL(Feed *feed, const QString &url)
 {
     Q_ASSERT(feed);
+
+    if (m_remoteMode)
+    {
+        QUrlQuery form;
+        form.addQueryItem(u"path"_s, feed->path());
+        form.addQueryItem(u"url"_s, url);
+        RemoteSearchClient::instance()->post(u"/api/v2/rss/setFeedURL"_s, form);
+        refreshRemoteTree();
+        return {};
+    }
 
     if (url == feed->url())
         return {};
@@ -215,6 +279,16 @@ nonstd::expected<void, QString> Session::moveItem(Item *item, const QString &des
     Q_ASSERT(item);
     Q_ASSERT(item != rootFolder());
 
+    if (m_remoteMode)
+    {
+        QUrlQuery form;
+        form.addQueryItem(u"itemPath"_s, item->path());
+        form.addQueryItem(u"destPath"_s, destPath);
+        RemoteSearchClient::instance()->post(u"/api/v2/rss/moveItem"_s, form);
+        refreshRemoteTree();
+        return {};
+    }
+
     if (item->path() == destPath)
         return {};
 
@@ -243,6 +317,18 @@ nonstd::expected<void, QString> Session::moveItem(Item *item, const QString &des
 
 nonstd::expected<void, QString> Session::removeItem(const QString &itemPath)
 {
+    if (m_remoteMode)
+    {
+        if (itemPath.isEmpty())
+            return nonstd::make_unexpected(tr("Cannot delete root folder."));
+        QUrlQuery form;
+        form.addQueryItem(u"path"_s, itemPath);
+        RemoteSearchClient::instance()->post(u"/api/v2/rss/removeItem"_s, form);
+        if (Item *item = m_itemsByPath.value(itemPath))
+            removeRemoteItem(item);
+        return {};
+    }
+
     if (itemPath.isEmpty())
         return nonstd::make_unexpected(tr("Cannot delete root folder."));
 
@@ -503,11 +589,26 @@ void Session::addItem(Item *item, Folder *destFolder)
 
 bool Session::isProcessingEnabled() const
 {
-    return m_storeProcessingEnabled;
+    return m_remoteMode ? m_remoteProcessing : static_cast<bool>(m_storeProcessingEnabled);
 }
 
 void Session::setProcessingEnabled(const bool enabled)
 {
+    if (m_remoteMode)
+    {
+        m_remoteProcessing = enabled;
+        saveRemotePref(u"rss_processing_enabled"_s, enabled);
+        if (m_remoteTimer)
+        {
+            if (enabled)
+                m_remoteTimer->start();
+            else
+                m_remoteTimer->stop();
+        }
+        emit processingStateChanged(enabled);
+        return;
+    }
+
     if (m_storeProcessingEnabled != enabled)
     {
         m_storeProcessingEnabled = enabled;
@@ -547,11 +648,20 @@ Feed *Session::feedByURL(const QString &url) const
 
 int Session::refreshInterval() const
 {
-    return m_storeRefreshInterval;
+    return m_remoteMode ? m_remoteRefreshInterval : m_storeRefreshInterval;
 }
 
 void Session::setRefreshInterval(const int refreshInterval)
 {
+    if (m_remoteMode)
+    {
+        m_remoteRefreshInterval = refreshInterval;
+        saveRemotePref(u"rss_refresh_interval"_s, refreshInterval);
+        if (m_remoteTimer)
+            m_remoteTimer->setInterval(std::max(refreshInterval, 1) * 1000);
+        return;
+    }
+
     if (m_storeRefreshInterval != refreshInterval)
     {
         m_storeRefreshInterval = refreshInterval;
@@ -561,11 +671,18 @@ void Session::setRefreshInterval(const int refreshInterval)
 
 std::chrono::seconds Session::fetchDelay() const
 {
-    return std::chrono::seconds(m_storeFetchDelay);
+    return std::chrono::seconds(m_remoteMode ? m_remoteFetchDelay : static_cast<int>(m_storeFetchDelay));
 }
 
 void Session::setFetchDelay(const std::chrono::seconds delay)
 {
+    if (m_remoteMode)
+    {
+        m_remoteFetchDelay = static_cast<int>(delay.count());
+        saveRemotePref(u"rss_fetch_delay"_s, static_cast<qint64>(delay.count()));
+        return;
+    }
+
     if (delay == fetchDelay())
         return;
     m_storeFetchDelay = static_cast<qint64>(delay.count());
@@ -575,6 +692,108 @@ void Session::setFetchDelay(const std::chrono::seconds delay)
 QThread *Session::workingThread() const
 {
     return m_workingThread.get();
+}
+
+void Session::initRemoteSession()
+{
+    m_remoteMode = true;
+    m_itemsByPath.insert(u""_s, new Folder);
+    connect(rootFolder(), &Item::aboutToBeDestroyed, this, &Session::handleItemAboutToBeDestroyed);
+
+    const QJsonDocument doc = RemoteSearchClient::instance()->get(u"/api/v2/app/preferences"_s);
+    if (doc.isObject())
+    {
+        const QJsonObject prefs = doc.object();
+        m_remoteRefreshInterval = prefs.value(u"rss_refresh_interval"_s).toInt(30);
+        m_remoteMaxArticles = prefs.value(u"rss_max_articles_per_feed"_s).toInt(50);
+        m_remoteFetchDelay = prefs.value(u"rss_fetch_delay"_s).toInt(2);
+        m_remoteProcessing = prefs.value(u"rss_processing_enabled"_s).toBool(true);
+    }
+
+    m_remoteTimer = new QTimer(this);
+    m_remoteTimer->setInterval(std::max(m_remoteRefreshInterval, 1) * 1000);
+    connect(m_remoteTimer, &QTimer::timeout, this, &Session::refreshRemoteTree);
+    m_remoteTimer->start();
+
+    refreshRemoteTree();
+}
+
+void Session::refreshRemoteTree()
+{
+    if (!m_remoteMode)
+        return;
+
+    QUrlQuery query;
+    query.addQueryItem(u"withData"_s, u"true"_s);
+    const QJsonDocument doc = RemoteSearchClient::instance()->get(u"/api/v2/rss/items"_s, query);
+    if (!doc.isObject())
+        return;
+
+    syncRemoteFolder(rootFolder(), doc.object(), u""_s);
+}
+
+void Session::syncRemoteFolder(Folder *folder, const QJsonObject &json, const QString &parentPath)
+{
+    const QStringList names = json.keys();
+    const QList<Item *> currentItems = folder->items();
+    for (Item *child : currentItems)
+    {
+        if (!names.contains(child->name()))
+            removeRemoteItem(child);
+    }
+
+    for (const QString &name : names)
+    {
+        const QJsonObject object = json.value(name).toObject();
+        const QString path = Item::joinPath(parentPath, name);
+        const bool isFeed = object.contains(u"uid"_s) || object.contains(u"url"_s);
+
+        if (isFeed)
+        {
+            auto *feed = qobject_cast<Feed *>(itemByPath(path));
+            if (!feed)
+            {
+                const QUuid uid {object.value(u"uid"_s).toString()};
+                const std::chrono::seconds interval {object.value(u"refreshInterval"_s).toInt()};
+                feed = new Feed(this, uid, object.value(u"url"_s).toString(), path, interval);
+                addItem(feed, folder);
+            }
+            feed->setRemoteURL(object.value(u"url"_s).toString());
+            feed->setRemoteData(object.value(u"title"_s).toString(), object.value(u"lastBuildDate"_s).toString()
+                , object.value(u"hasError"_s).toBool(), object.value(u"isLoading"_s).toBool()
+                , object.value(u"articles"_s).toArray());
+        }
+        else
+        {
+            auto *subFolder = qobject_cast<Folder *>(itemByPath(path));
+            if (!subFolder)
+            {
+                subFolder = new Folder(path);
+                addItem(subFolder, folder);
+            }
+            syncRemoteFolder(subFolder, object, path);
+        }
+    }
+}
+
+void Session::removeRemoteItem(Item *item)
+{
+    if (!item)
+        return;
+
+    emit itemAboutToBeRemoved(item);
+    auto *parent = qobject_cast<Folder *>(m_itemsByPath.value(Item::parentPath(item->path())));
+    if (parent && parent->items().contains(item))
+        parent->removeItem(item);
+    delete item;
+}
+
+void Session::saveRemotePref(const QString &key, const QJsonValue &value)
+{
+    const QJsonObject object {{key, value}};
+    QUrlQuery form;
+    form.addQueryItem(u"json"_s, QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact)));
+    RemoteSearchClient::instance()->post(u"/api/v2/app/setPreferences"_s, form);
 }
 
 void Session::handleItemAboutToBeDestroyed(Item *item)
@@ -610,11 +829,19 @@ QUuid Session::generateUID() const
 
 int Session::maxArticlesPerFeed() const
 {
-    return m_storeMaxArticlesPerFeed;
+    return m_remoteMode ? m_remoteMaxArticles : static_cast<int>(m_storeMaxArticlesPerFeed);
 }
 
 void Session::setMaxArticlesPerFeed(const int n)
 {
+    if (m_remoteMode)
+    {
+        m_remoteMaxArticles = std::max(n, 0);
+        saveRemotePref(u"rss_max_articles_per_feed"_s, m_remoteMaxArticles);
+        emit maxArticlesPerFeedChanged(m_remoteMaxArticles);
+        return;
+    }
+
     const int maxArticles = std::max(n, 0);
     if (m_storeMaxArticlesPerFeed != maxArticles)
     {
@@ -625,6 +852,12 @@ void Session::setMaxArticlesPerFeed(const int n)
 
 void Session::refresh()
 {
+    if (m_remoteMode)
+    {
+        refreshRemoteTree();
+        return;
+    }
+
     if (m_refreshTimepoints.isEmpty())
         return;
 

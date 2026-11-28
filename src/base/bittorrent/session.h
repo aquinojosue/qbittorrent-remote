@@ -144,6 +144,8 @@ namespace BitTorrent
         static void initInstance();
         static void freeInstance();
         static Session *instance();
+        // True when the process was started in remote mode (QBT_REMOTE_URL is set).
+        static bool isRemoteMode();
 
         using QObject::QObject;
 

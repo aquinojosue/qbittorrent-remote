@@ -73,6 +73,7 @@ public:
 
     static SearchPluginManager *instance();
     static void freeInstance();
+    static bool isRemoteMode();
 
     QStringList allPlugins() const;
     QStringList enabledPlugins() const;
@@ -90,6 +91,7 @@ public:
 
     SearchHandler *startSearch(const QString &pattern, const QString &category, const QStringList &usedPlugins);
     SearchDownloadHandler *downloadTorrent(const QString &pluginName, const QString &url);
+    void downloadTorrentOnRemote(const QString &pluginName, const QString &url);
 
     QProcessEnvironment proxyEnvironment() const;
 
@@ -111,6 +113,8 @@ signals:
     void checkForUpdatesFailed(const QString &reason);
 
 private:
+    void loadRemotePlugins();
+    void reloadRemotePlugins();
     void applyProxySettings();
     void update();
     void updateNova();

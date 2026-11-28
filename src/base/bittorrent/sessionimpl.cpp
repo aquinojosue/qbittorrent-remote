@@ -82,9 +82,12 @@
 #include <QString>
 #include <QThread>
 #include <QTimer>
+#include <QUrl>
 #include <QUuid>
 
 #include "base/algorithm.h"
+#include "base/bittorrent/remote/remotesession.h"
+#include "base/remotemodeconfig.h"
 #include "base/freediskspacechecker.h"
 #include "base/global.h"
 #include "base/keyvaluedatastorage.h"
@@ -422,22 +425,63 @@ struct BitTorrent::SessionImpl::ResumeSessionContext final : public QObject
 const int addTorrentParamsId = qRegisterMetaType<AddTorrentParams>();
 
 Session *SessionImpl::m_instance = nullptr;
+Session *sessionInstance = nullptr;
 
 void Session::initInstance()
 {
-    if (!SessionImpl::m_instance)
-        SessionImpl::m_instance = new SessionImpl;
+    if (sessionInstance)
+        return;
+
+    QString remoteUrl = qEnvironmentVariable("QBT_REMOTE_URL");
+    QString username = qEnvironmentVariable("QBT_REMOTE_USER");
+    QString password = qEnvironmentVariable("QBT_REMOTE_PASS");
+    bool ignoreTls = qEnvironmentVariableIntValue("QBT_REMOTE_IGNORE_TLS") != 0;
+
+    if (remoteUrl.isEmpty())
+    {
+        const RemoteModeConfig::Config config = RemoteModeConfig::load();
+        if (config.remote && config.url.isValid() && !config.url.isEmpty())
+        {
+            remoteUrl = config.url.toString();
+            username = config.username;
+            password = config.password;
+            ignoreTls = config.ignoreTls;
+
+            // The other remote subsystems (search, RSS, preferences) key off the
+            // environment, so make the persisted selection visible to them.
+            qputenv("QBT_REMOTE_URL", remoteUrl.toUtf8());
+            qputenv("QBT_REMOTE_USER", username.toUtf8());
+            qputenv("QBT_REMOTE_PASS", password.toUtf8());
+            qputenv("QBT_REMOTE_IGNORE_TLS", ignoreTls ? "1" : "0");
+        }
+    }
+
+    if (!remoteUrl.isEmpty())
+    {
+        // Keep the effective mode/server persisted so the next launch uses it too.
+        RemoteModeConfig::saveRemote(QUrl(remoteUrl), username, password, ignoreTls);
+        sessionInstance = new RemoteSession(QUrl(remoteUrl), username, password, ignoreTls);
+    }
+    else
+    {
+        sessionInstance = new SessionImpl;
+    }
 }
 
 void Session::freeInstance()
 {
-    delete SessionImpl::m_instance;
-    SessionImpl::m_instance = nullptr;
+    delete sessionInstance;
+    sessionInstance = nullptr;
 }
 
 Session *Session::instance()
 {
-    return SessionImpl::m_instance;
+    return sessionInstance;
+}
+
+bool Session::isRemoteMode()
+{
+    return (qobject_cast<RemoteSession *>(sessionInstance) != nullptr);
 }
 
 bool Session::isValidCategoryName(const QString &name)

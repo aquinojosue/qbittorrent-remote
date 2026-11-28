@@ -62,6 +62,8 @@ class TorrentCreatorDialog;
 class TransferListFiltersWidget;
 class TransferListWidget;
 
+class RemoteClientManager;
+
 struct PluginInfo;
 
 #ifdef Q_OS_MACOS
@@ -242,6 +244,7 @@ private:
     TransferListWidget *m_transferListWidget = nullptr;
     TransferListFiltersWidget *m_transferListFiltersWidget = nullptr;
     PropertiesWidget *m_propertiesWidget = nullptr;
+    RemoteClientManager *m_remoteClient = nullptr;
     bool m_displaySpeedInTitle = false;
     bool m_forceExit = false;
     bool m_uiLocked = false;

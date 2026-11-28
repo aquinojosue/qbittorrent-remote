@@ -28,6 +28,11 @@ add_library(qbt_base STATIC
     bittorrent/peeraddress.h
     bittorrent/peerinfo.h
     bittorrent/portforwarderimpl.h
+    bittorrent/remote/remoteapiclient.h
+    bittorrent/remote/remotesession.h
+    bittorrent/remote/remotesessionbase.h
+    bittorrent/remote/remotetorrent.h
+    bittorrent/remote/remotetorrentbase.h
     bittorrent/resumedatastorage.h
     bittorrent/session.h
     bittorrent/sessionimpl.h
@@ -92,6 +97,8 @@ add_library(qbt_base STATIC
     pathfwd.h
     preferences.h
     profile.h
+    remotemodeconfig.h
+    remotepreferences.h
     profile_p.h
     rss/feed_serializer.h
     rss/rss_article.h
@@ -105,6 +112,7 @@ add_library(qbt_base STATIC
     search/searchdownloadhandler.h
     search/searchhandler.h
     search/searchpluginmanager.h
+    search/remotesearchclient.h
     settingsstorage.h
     tag.h
     tagset.h
@@ -156,6 +164,12 @@ add_library(qbt_base STATIC
     bittorrent/peeraddress.cpp
     bittorrent/peerinfo.cpp
     bittorrent/portforwarderimpl.cpp
+    bittorrent/remote/remoteapiclient.cpp
+    bittorrent/remote/remotesession.cpp
+    bittorrent/remote/remotesessionprefs.cpp
+    bittorrent/remote/remotesessionbase.cpp
+    bittorrent/remote/remotetorrent.cpp
+    bittorrent/remote/remotetorrentbase.cpp
     bittorrent/resumedatastorage.cpp
     bittorrent/sessionimpl.cpp
     bittorrent/speedmonitor.cpp
@@ -196,6 +210,8 @@ add_library(qbt_base STATIC
     path.cpp
     preferences.cpp
     profile.cpp
+    remotemodeconfig.cpp
+    remotepreferences.cpp
     profile_p.cpp
     rss/feed_serializer.cpp
     rss/rss_article.cpp
@@ -209,6 +225,7 @@ add_library(qbt_base STATIC
     search/searchdownloadhandler.cpp
     search/searchhandler.cpp
     search/searchpluginmanager.cpp
+    search/remotesearchclient.cpp
     settingsstorage.cpp
     tag.cpp
     tagset.cpp

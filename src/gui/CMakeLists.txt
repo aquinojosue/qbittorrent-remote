@@ -258,6 +258,25 @@ add_library(qbt_gui STATIC
     ${UI_HEADERS}
 )
 
+if (REMOTECLIENT)
+    target_sources(qbt_gui PRIVATE
+        remoteclient/remoteclient.h
+        remoteclient/remoteclient.cpp
+        remoteclient/remoteclientmanager.h
+        remoteclient/remoteclientmanager.cpp
+        remoteclient/remotemodelauncher.h
+        remoteclient/remotemodelauncher.cpp
+        remoteclient/remotestartupcontroller.h
+        remoteclient/remotestartupcontroller.cpp
+        remoteclient/remoteclientwindow.h
+        remoteclient/remoteclientwindow.cpp
+        remoteclient/remoteconnectdialog.h
+        remoteclient/remoteconnectdialog.cpp
+    )
+    target_link_libraries(qbt_gui PRIVATE Qt::WebEngineWidgets)
+    target_compile_definitions(qbt_gui PUBLIC QBT_REMOTECLIENT)
+endif()
+
 target_sources(qbt_gui INTERFACE about.qrc)
 
 # UI headers will be generated in ${CMAKE_CURRENT_BINARY_DIR}

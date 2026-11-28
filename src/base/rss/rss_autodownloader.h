@@ -33,6 +33,7 @@
 #include <QList>
 #include <QObject>
 #include <QPointer>
+#include <QJsonValue>
 #include <QRegularExpression>
 #include <QSharedPointer>
 
@@ -78,7 +79,10 @@ namespace RSS
             JSON
         };
 
+        static void initInstance(IApplication *app = nullptr);
+        static void freeInstance();
         static AutoDownloader *instance();
+        bool isRemote() const;
 
         bool isProcessingEnabled() const;
         void setProcessingEnabled(bool enabled);
@@ -117,6 +121,9 @@ namespace RSS
         void handleFeedURLChanged(Feed *feed, const QString &oldURL);
 
     private:
+        void loadRemoteRules();
+        void saveRemotePref(const QString &key, const QJsonValue &value);
+
         void timerEvent(QTimerEvent *event) override;
         void setRule_impl(const AutoDownloadRule &rule);
         void sortRules();
@@ -150,5 +157,10 @@ namespace RSS
         bool m_dirty = false;
         QBasicTimer m_savingTimer;
         QRegularExpression m_smartEpisodeRegex;
+
+        bool m_remoteMode = false;
+        bool m_remoteProcessing = false;
+        bool m_remoteRepacks = false;
+        QStringList m_remoteSmartFilters;
     };
 }

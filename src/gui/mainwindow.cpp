@@ -110,6 +110,10 @@
 #include "plugins/pluginsdialog.h"
 #endif
 
+#ifdef QBT_REMOTECLIENT
+#include "remoteclient/remoteclientmanager.h"
+#endif
+
 #ifdef Q_OS_MACOS
 #include "macosdockbadge/badger.h"
 #include "macosstatusitem/statusitem.h"
@@ -200,6 +204,27 @@ MainWindow::MainWindow(IGUIApplication *app, const WindowState initialState, con
     m_ui->menuLog->setIcon(UIThemeManager::instance()->getIcon(u"help-contents"_s));
     m_ui->actionCheckForUpdates->setIcon(UIThemeManager::instance()->getIcon(u"view-refresh"_s));
     m_ui->actionOpenDestinationFolder->setIcon(UIThemeManager::instance()->getIcon(u"directory"_s, u"folder"_s));
+
+#ifdef QBT_REMOTECLIENT
+    m_remoteClient = new RemoteClientManager(this, this);
+    auto *remoteAction = new QAction(UIThemeManager::instance()->getIcon(u"network-server"_s, u"network-connect"_s)
+        , tr("Connect to Remote Server..."), this);
+    remoteAction->setObjectName(u"actionRemoteClient"_s);
+    remoteAction->setStatusTip(tr("Connect to a remote qBittorrent instance (restarts into remote mode)"));
+    m_ui->menuFile->insertAction(m_ui->actionCloseWindow, remoteAction);
+    m_ui->menuFile->insertSeparator(m_ui->actionCloseWindow);
+    m_ui->toolBar->insertAction(m_ui->actionDelete, remoteAction);
+    connect(remoteAction, &QAction::triggered, m_remoteClient, &RemoteClientManager::showConnectDialog);
+
+    if (BitTorrent::Session::isRemoteMode())
+    {
+        auto *localAction = new QAction(tr("Use Local Session"), this);
+        localAction->setObjectName(u"actionUseLocalSession"_s);
+        localAction->setStatusTip(tr("Restart qBittorrent with its local session"));
+        m_ui->menuFile->insertAction(m_ui->actionCloseWindow, localAction);
+        connect(localAction, &QAction::triggered, m_remoteClient, &RemoteClientManager::restartInLocalMode);
+    }
+#endif
 
     m_ui->actionPauseSession->setVisible(!BitTorrent::Session::instance()->isPaused());
     m_ui->actionResumeSession->setVisible(BitTorrent::Session::instance()->isPaused());
@@ -1640,6 +1665,15 @@ void MainWindow::on_actionSearchWidget_triggered()
 {
     if (m_ui->actionSearchWidget->isChecked())
     {
+        if (BitTorrent::Session::isRemoteMode())
+        {
+            // The remote server runs the search engines; no local Python is needed.
+            Preferences::instance()->setSearchEnabled(true);
+            displaySearchTab(true);
+            displaySearchTab();
+            return;
+        }
+
         const Utils::ForeignApps::PythonInfo pyInfo = Utils::ForeignApps::pythonInfo();
 
         // Not found
